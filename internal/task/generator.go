@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/config"
+	"github.com/sakuradairong/smartstrm-cleanroom/internal/fnos"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/manifest"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/pathpolicy"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/signature"
@@ -25,17 +26,19 @@ import (
 )
 
 type Result struct {
-	Scanned       int  `json:"scanned"`
-	Created       int  `json:"created"`
-	Copied        int  `json:"copied"`
-	Removed       int  `json:"removed"`
-	Skipped       int  `json:"skipped"`
-	Failed        int  `json:"failed"`
-	ManagedSTRM   int  `json:"managed_strm,omitempty"`
-	ManagedAssets int  `json:"managed_assets,omitempty"`
-	DeletePlanned int  `json:"delete_planned,omitempty"`
-	DeleteLimit   int  `json:"delete_limit,omitempty"`
-	DeleteBlocked bool `json:"delete_blocked,omitempty"`
+	FNOSRefresh        *fnos.Result `json:"fnos_refresh,omitempty"`
+	refreshDirectories []string
+	Scanned            int  `json:"scanned"`
+	Created            int  `json:"created"`
+	Copied             int  `json:"copied"`
+	Removed            int  `json:"removed"`
+	Skipped            int  `json:"skipped"`
+	Failed             int  `json:"failed"`
+	ManagedSTRM        int  `json:"managed_strm,omitempty"`
+	ManagedAssets      int  `json:"managed_assets,omitempty"`
+	DeletePlanned      int  `json:"delete_planned,omitempty"`
+	DeleteLimit        int  `json:"delete_limit,omitempty"`
+	DeleteBlocked      bool `json:"delete_blocked,omitempty"`
 }
 
 const maximumEntryFailureDetails = 20
@@ -89,7 +92,7 @@ type Generator struct {
 }
 
 func NewGenerator(publicURL, token string, plugins ...config.PluginConfig) *Generator {
-	return &Generator{publicURL: strings.TrimRight(publicURL, "/"), token: token, plugins: append([]config.PluginConfig(nil), plugins...), manifests: manifest.New("")}
+	return &Generator{publicURL: strings.TrimRight(publicURL, "/"), token: token, plugins: config.ClonePlugins(plugins), manifests: manifest.New("")}
 }
 
 // WithManifestStore is configured before the generator is shared with workers.
@@ -246,6 +249,11 @@ func previewParentPath(root, remotePath string, plugins []config.PluginConfig) (
 }
 
 func (g *Generator) walk(ctx context.Context, cfg config.TaskConfig, source storage.Storage, taskRoot, current string, expected map[string]struct{}, result *Result, failures *entryFailures) error {
+	// Retain one overflow sentinel so the hook can refuse an oversized plan
+	// without failing generation or silently dropping directories.
+	if len(result.refreshDirectories) <= 4096 {
+		result.refreshDirectories = append(result.refreshDirectories, current)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -600,7 +608,7 @@ func applyPlugins(name string, isDir bool, plugins []config.PluginConfig) (strin
 			if matched != include {
 				return result, true, nil
 			}
-		case "strm_replace", "illegal_filename", "custom_strm_filename", "infuse_iso", "request_delay":
+		case "strm_replace", "illegal_filename", "custom_strm_filename", "infuse_iso", "request_delay", "fnos_refresh":
 			// Applied at the matching generation phase.
 		default:
 			return "", false, fmt.Errorf("unsupported plugin %q", plugin.Type)

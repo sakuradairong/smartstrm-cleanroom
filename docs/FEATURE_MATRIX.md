@@ -70,7 +70,7 @@
 | 非法文件名修正 | ✅ | 基础名/扩展名 Windows 非法字符、扩展名之后的尾空白、目录与文件远端改名、扩展名优先保留和 UTF-8 字节上限均有竞态及容器测试 |
 | Infuse ISO、自定义 STRM 文件名 | ✅ | 模板生成、目标预检冲突、增量保留、源改名/删除后的同步清理回归测试 |
 | 任务请求延时 | ✅ | 列目录和复制后的有界、可取消延时测试 |
-| 飞牛影视刷新 | ⬜ | API 配置、库匹配、HTTPS/自签支持待实现 |
+| 飞牛影视刷新 | 🟡 | `internal/fnos`、任务后钩子、Basic Auth 测试/手动刷新 API、配置热更新与中文 UI 已接通；隔离 HTTPS/TLS 协议 mock、单次 token 续签、库匹配/根目录扫描、脱敏、失败隔离、竞态和前端单测通过，嵌入资源已重建；仍待真实 fnOS 实例实测。缺失影片清理尚缺公开请求契约，`remove_missing` 当前只记录未执行告警，不执行清理；详见 [实现与验证记录](FNOS_REFRESH.md) |
 | 提取视频封面 | ✅ | 同源签名 STRM 校验、固定 ffmpeg 参数/协议白名单、超时取消、原子 JPG、符号链接防护、预览/API/UI 与假 ffmpeg 协议测试 |
 | TMDB 识别与模板 | 🟡 | API/代理、TTL 缓存、搜索、详情、剧集标题、`{title_original}`（movie `original_title`/TV `original_name`，空值回退显示标题）、模板变量提示与同源受限海报代理已实现；隔离协议服务 + 真实 Chrome 完成 movie/TV 搜索 prompt、年份、海报卡片、选择、模板、preview confirm、apply、目录刷新，以及 TV 集标题和空原始标题回退，网络均 200、console/page errors 为空，截图见 `artifacts/ui/tmdb-{movie,tv,fallback}-{results,applied}.png`；缺失 Key 时存储页主动提示且在 prompt 前中止，启动仅注入布尔状态不暴露 Key；真实 TMDB Key/实网限流和地区返回验证仍待完成 |
 | 本地/WebDAV 安全流代理 | ✅ | Range、Basic Auth 不泄露和协议测试；WebDAV 元数据总超时与无整段总超时的媒体流分离，回归覆盖长流、截断中止和客户端取消 |

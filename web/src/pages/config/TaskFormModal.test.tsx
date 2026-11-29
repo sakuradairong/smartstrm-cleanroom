@@ -261,3 +261,25 @@ test("浏览输出目录：走本地目录接口而非存储接口", async () =>
 	expect(requested.some((url) => url.includes("/entries"))).toBe(false);
 	vi.unstubAllGlobals();
 });
+
+test('飞牛任务覆盖设置保存时保留其他插件，选择继承时移除任务覆盖', async () => {
+ const user = userEvent.setup();
+ const onSave = renderModal({ index: 0, tasks: [{ ...task, plugins: [
+  { type: 'infuse_iso', pattern: '', replacement: '' },
+  { type: 'fnos_refresh', pattern: '', replacement: '', fnos: { enabled: true, path_mappings: [{ from: '/movies', to: '/nas' }] } },
+ ] }] });
+ await user.click(screen.getByText('飞牛影视刷新'));
+ expect(screen.getByLabelText('任务完成后自动刷新飞牛影视')).toBeChecked();
+ await user.click(screen.getByLabelText('任务完成后自动刷新飞牛影视'));
+ await user.click(screen.getByRole('button', { name: '加入待应用修改' }));
+ await waitFor(() => expect(onSave).toHaveBeenCalled());
+ expect(onSave.mock.calls[0][0].plugins).toEqual([
+  { type: 'infuse_iso', pattern: '', replacement: '' },
+  { type: 'fnos_refresh', pattern: '', replacement: '', fnos: { enabled: false, path_mappings: [{ from: '/movies', to: '/nas' }] } },
+ ]);
+ fireEvent.mouseDown(screen.getByLabelText('任务刷新设置'));
+ await user.click(await screen.findByText('继承全局设置'));
+ await user.click(screen.getByRole('button', { name: '加入待应用修改' }));
+ await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+ expect(onSave.mock.calls[1][0].plugins).toEqual([{ type: 'infuse_iso', pattern: '', replacement: '' }]);
+});

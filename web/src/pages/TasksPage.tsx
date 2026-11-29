@@ -1,3 +1,5 @@
+import { fnosResultText } from "../components/FNOSResultText";
+import type { FNOSResult } from "../api/types";
 import { useMemo, useState } from 'react'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { App, Badge, Button, Empty, Input, Modal, Space, Table, Typography } from 'antd'
@@ -38,6 +40,7 @@ function ResultText({ result, error }: { result?: TaskResult; error?: string }) 
       {r.delete_blocked
         ? <Typography.Text type="warning">{deletionGuardText(r)}</Typography.Text>
         : error ? <Typography.Text type="danger">{error}</Typography.Text> : null}
+      {r.fnos_refresh && <Typography.Text type={r.fnos_refresh.status === "failed" ? "warning" : "secondary"}>{fnosResultText(r.fnos_refresh)}</Typography.Text>}
       <span>
         <span className="management-nowrap">生成 {r.created || 0}</span>
         {' / '}
@@ -191,6 +194,16 @@ export default function TasksPage() {
     }
   }
 
+  const refreshFNOS = async (taskId: string) => {
+    if (actionLoading) return
+    setActionLoading(`${taskId}:fnos`)
+    try {
+      const result = await postJSON<FNOSResult>(`/api/tasks/${encodeURIComponent(taskId)}/fnos-refresh`)
+      message.success(fnosResultText(result))
+    } catch (error) { message.error((error as Error).message) }
+    finally { setActionLoading(null); await load() }
+  }
+
   const columns: TableProps<TaskConfig>['columns'] = [
     {
       title: '任务',
@@ -254,7 +267,8 @@ export default function TasksPage() {
           <Space size={4} wrap>
             <Button onClick={() => setRunTaskId(task.id)}>运行</Button>
             <Button onClick={() => setPreviewTaskId(task.id)}>预览</Button>
-            {statusOf(data.statuses, task.id)?.error ? (
+            <Button loading={actionLoading === `${task.id}:fnos`} disabled={actionLoading !== null} onClick={() => void refreshFNOS(task.id)}>刷新飞牛</Button>
+            {(statusOf(data.statuses, task.id)?.error || statusOf(data.statuses, task.id)?.result.fnos_refresh?.status === "failed") ? (
               <Button onClick={() => navigate(`/history?task_id=${encodeURIComponent(task.id)}`)}>查看日志</Button>
             ) : null}
             <Button type="text" onClick={() => setToolsTaskId(task.id)}>工具</Button>
@@ -290,7 +304,7 @@ export default function TasksPage() {
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
         />
-        <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => void refresh()}>
+        <Button aria-label="刷新任务列表" icon={<ReloadOutlined />} loading={refreshing} onClick={() => void refresh()}>
           刷新
         </Button>
         <Typography.Text type="secondary" aria-live="polite">

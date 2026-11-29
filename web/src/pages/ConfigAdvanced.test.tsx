@@ -220,3 +220,16 @@ test("保存失败显示后端错误且草稿保留", async () => {
 	);
 	expect(language).toHaveValue("en-US");
 });
+
+test('飞牛全局配置随托管配置应用且不默认跳过 TLS 验证', async () => {
+ const saved = setupFetch();
+ const user = userEvent.setup();
+ renderPage();
+ fireEvent.change(await screen.findByLabelText('飞牛服务地址'), { target: { value: 'https://nas.test:5667' } });
+ await user.click(screen.getByLabelText('启用飞牛服务'));
+ await user.click(screen.getByLabelText('强制 HTTPS（保留端口）'));
+ fireEvent.change(screen.getByLabelText('飞牛账号'), { target: { value: 'fixture-user' } });
+ fireEvent.change(screen.getByLabelText('飞牛密码'), { target: { value: 'fixture-password' } });
+ await user.click(screen.getByRole('button', { name: '应用所有修改' }));
+ await waitFor(() => expect(saved()?.fnos).toMatchObject({ enabled: true, endpoint: 'https://nas.test:5667', force_https: true, insecure_skip_verify: false }));
+});

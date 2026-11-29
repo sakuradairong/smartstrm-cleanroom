@@ -24,6 +24,7 @@ import type { TaskConfig } from "../api/types";
 import { useLocation, useNavigate } from "react-router";
 import StorageFormModal from "./config/StorageFormModal";
 import TaskFormModal from "./config/TaskFormModal";
+import FNOSPanel from "./config/FNOSFields";
 import JsonField, { validateJSON } from "../components/JsonField";
 import PathMappingField, {
 	recordFromRows,
@@ -630,6 +631,8 @@ export default function ConfigPage() {
 									message="这些设置都有默认值，不确定时保持原样即可"
 									description="只有开启对应功能时才需要修改：想用影视改名就填 TMDB，想抽取封面就填 FFmpeg，与 CloudDrive2 / MoviePilot 联动才需路径映射。保存后设置立即生效，只有修改媒体代理的监听端口需要重启。"
 								/>
+
+                                <FNOSPanel value={draft.fnos} onChange={fnos => updateDraft(setDraft, setDirty, current => ({ ...current, fnos }))} />
 
 								<Card
 									size="small"

@@ -39,6 +39,7 @@ type Config struct {
 	MediaTools   MediaToolsConfig  `json:"media_tools"`
 	History      HistoryConfig     `json:"history"`
 	MediaProxy   MediaProxyConfig  `json:"media_proxy"`
+	FNOS         FNOSConfig        `json:"fnos"`
 	Path         string            `json:"-"`
 }
 
@@ -54,6 +55,7 @@ type ManagedConfig struct {
 	MediaTools   MediaToolsConfig  `json:"media_tools"`
 	History      HistoryConfig     `json:"history"`
 	MediaProxy   MediaProxyConfig  `json:"media_proxy"`
+	FNOS         FNOSConfig        `json:"fnos"`
 }
 
 type MediaProxyConfig struct {
@@ -128,16 +130,17 @@ type TaskConfig struct {
 }
 
 type PluginConfig struct {
-	Type          string `json:"type"`
-	Pattern       string `json:"pattern"`
-	Replacement   string `json:"replacement"`
-	Template      string `json:"template,omitempty"`
-	MatchMode     string `json:"match_mode,omitempty"`
-	FilterMode    string `json:"filter_mode,omitempty"`
-	DirectoryOnly bool   `json:"directory_only,omitempty"`
-	CaseSensitive bool   `json:"case_sensitive,omitempty"`
-	DelayMS       int    `json:"delay_ms,omitempty"`
-	MaxBytes      int    `json:"max_bytes,omitempty"`
+	FNOS          *FNOSRefreshConfig `json:"fnos,omitempty"`
+	Type          string             `json:"type"`
+	Pattern       string             `json:"pattern"`
+	Replacement   string             `json:"replacement"`
+	Template      string             `json:"template,omitempty"`
+	MatchMode     string             `json:"match_mode,omitempty"`
+	FilterMode    string             `json:"filter_mode,omitempty"`
+	DirectoryOnly bool               `json:"directory_only,omitempty"`
+	CaseSensitive bool               `json:"case_sensitive,omitempty"`
+	DelayMS       int                `json:"delay_ms,omitempty"`
+	MaxBytes      int                `json:"max_bytes,omitempty"`
 }
 
 // Clone returns a deep copy suitable for transactional edits.
@@ -149,10 +152,11 @@ func (c Config) Clone() Config {
 		clone.Tasks[index] = task
 		clone.Tasks[index].MediaExt = append([]string(nil), task.MediaExt...)
 		clone.Tasks[index].CopyExt = append([]string(nil), task.CopyExt...)
-		clone.Tasks[index].Plugins = append([]PluginConfig(nil), task.Plugins...)
+		clone.Tasks[index].Plugins = ClonePlugins(task.Plugins)
 		clone.Tasks[index].KeepLocal = append([]string(nil), task.KeepLocal...)
 	}
-	clone.Plugins = append([]PluginConfig(nil), c.Plugins...)
+	clone.Plugins = ClonePlugins(c.Plugins)
+	clone.FNOS.Refresh = c.FNOS.Refresh.Clone()
 	return clone
 }
 
@@ -387,6 +391,7 @@ func writeAtomic(path string, data []byte, backup bool) error {
 }
 
 func (c Config) Redacted() Config {
+	c.FNOS = c.FNOS.Redacted()
 	c.Path = ""
 	c.Storages = append([]StorageConfig(nil), c.Storages...)
 	if c.WebhookToken != "" {
@@ -422,6 +427,7 @@ func (c Config) Managed() ManagedConfig {
 		MediaTools:   c.MediaTools,
 		History:      c.History,
 		MediaProxy:   c.MediaProxy,
+		FNOS:         c.FNOS,
 	}
 }
 
@@ -434,9 +440,11 @@ func (c *Config) ApplyManaged(managed ManagedConfig) {
 	c.MediaTools = managed.MediaTools
 	c.History = managed.History
 	c.MediaProxy = managed.MediaProxy
+	c.FNOS = managed.FNOS
 }
 
 func PreserveSecrets(candidate *Config, current Config) {
+	PreserveFNOSSecrets(&candidate.FNOS, current.FNOS)
 	if candidate.WebhookToken == "" || candidate.WebhookToken == RedactedSecret {
 		candidate.WebhookToken = current.WebhookToken
 	}
@@ -465,6 +473,9 @@ func PreserveSecrets(candidate *Config, current Config) {
 }
 
 func (c Config) Validate() error {
+	if err := c.FNOS.Validate(); err != nil {
+		return err
+	}
 	if c.Version != 0 && c.Version != CurrentVersion {
 		return fmt.Errorf("unsupported config version %d", c.Version)
 	}
@@ -626,7 +637,15 @@ func validatePlugins(scope string, plugins []PluginConfig) error {
 }
 
 func ValidatePlugin(plugin PluginConfig) error {
+	if plugin.FNOS != nil && plugin.Type != "fnos_refresh" {
+		return errors.New("fnos settings require fnos_refresh plugin")
+	}
 	switch plugin.Type {
+	case "fnos_refresh":
+		if plugin.FNOS == nil {
+			return errors.New("fnos_refresh requires fnos settings")
+		}
+		return plugin.FNOS.Validate()
 	case "filename_skip":
 	case "skip_regex", "replace_regex", "filename", "strm_replace":
 		if plugin.Pattern == "" {

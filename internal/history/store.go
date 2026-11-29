@@ -12,23 +12,26 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sakuradairong/smartstrm-cleanroom/internal/fnos"
 )
 
 type Event struct {
-	ID            uint64    `json:"id"`
-	Timestamp     time.Time `json:"timestamp"`
-	TaskID        string    `json:"task_id"`
-	Type          string    `json:"type"`
-	Path          string    `json:"path,omitempty"`
-	Created       int       `json:"created,omitempty"`
-	Copied        int       `json:"copied,omitempty"`
-	Removed       int       `json:"removed,omitempty"`
-	Skipped       int       `json:"skipped,omitempty"`
-	Failed        int       `json:"failed,omitempty"`
-	Error         string    `json:"error,omitempty"`
-	DeletePlanned int       `json:"delete_planned,omitempty"`
-	DeleteLimit   int       `json:"delete_limit,omitempty"`
-	DeleteBlocked bool      `json:"delete_blocked,omitempty"`
+	FNOSRefresh   *fnos.Result `json:"fnos_refresh,omitempty"`
+	ID            uint64       `json:"id"`
+	Timestamp     time.Time    `json:"timestamp"`
+	TaskID        string       `json:"task_id"`
+	Type          string       `json:"type"`
+	Path          string       `json:"path,omitempty"`
+	Created       int          `json:"created,omitempty"`
+	Copied        int          `json:"copied,omitempty"`
+	Removed       int          `json:"removed,omitempty"`
+	Skipped       int          `json:"skipped,omitempty"`
+	Failed        int          `json:"failed,omitempty"`
+	Error         string       `json:"error,omitempty"`
+	DeletePlanned int          `json:"delete_planned,omitempty"`
+	DeleteLimit   int          `json:"delete_limit,omitempty"`
+	DeleteBlocked bool         `json:"delete_blocked,omitempty"`
 }
 
 type Store struct {

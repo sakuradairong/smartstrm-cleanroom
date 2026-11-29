@@ -1,4 +1,38 @@
+export interface FNOSRefreshConfig {
+ enabled: boolean;
+ path_source?: 'source' | 'destination';
+ path_mappings?: { from: string; to: string }[];
+ library_id?: string;
+ scan_task_root?: boolean;
+ scan_changed_dirs?: boolean;
+ directories?: string[];
+ remove_missing?: boolean;
+}
+
+export interface FNOSConfig {
+ enabled: boolean;
+ endpoint: string;
+ force_https: boolean;
+ insecure_skip_verify: boolean;
+ username: string;
+ password: string;
+ token: string;
+ api_key: string;
+ signing_secret: string;
+ timeout_seconds: number;
+ refresh: FNOSRefreshConfig;
+}
+
+export interface FNOSResult {
+ status: 'success' | 'failed' | 'skipped' | 'disabled';
+ libraries: number;
+ directories: number;
+ cleanup_requested?: boolean;
+ error?: string;
+}
+
 export interface PluginConfig {
+ fnos?: FNOSRefreshConfig;
 	type: string;
 	pattern: string;
 	replacement: string;
@@ -33,6 +67,7 @@ export interface TaskConfig {
 }
 
 export interface TaskResult {
+ fnos_refresh?: FNOSResult;
 	managed_strm?: number;
 	managed_assets?: number;
 	delete_planned?: number;
@@ -111,6 +146,7 @@ export interface LocalDirectoryListing {
 }
 
 export interface HistoryEvent {
+ fnos_refresh?: FNOSResult;
 	delete_planned?: number;
 	delete_limit?: number;
 	delete_blocked?: boolean;
@@ -141,6 +177,7 @@ export interface StorageConfig {
 }
 
 export interface ManagedConfig {
+ fnos?: FNOSConfig;
 	storages: StorageConfig[];
 	tasks: TaskConfig[];
 	plugins: PluginConfig[];

@@ -164,7 +164,7 @@ test('手动刷新任务列表并更新计数', async () => {
   const user = userEvent.setup()
   renderPage()
   expect(await screen.findByText('显示 1 / 1 个任务')).toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: /刷\s*新/ }))
+  await user.click(screen.getByRole('button', { name: '刷新任务列表' }))
   expect(await screen.findByText('显示 2 / 2 个任务')).toBeInTheDocument()
   expect(screen.getByText('剧集')).toBeInTheDocument()
 })
@@ -271,4 +271,20 @@ test('接口错误显示后端 error 文案', async () => {
   })
   renderPage()
   expect(await screen.findByText('boom')).toBeInTheDocument()
+})
+
+test('手动刷新飞牛使用独立接口，展示刷新告警与原生成结果', async () => {
+ const data: TasksResponse = { tasks: [makeTask()], statuses: [makeStatus({ result: { created: 2, fnos_refresh: { status: 'failed', libraries: 0, directories: 0, error: 'fnos HTTP status 500' } } })] }
+ const fetchMock = stubFetch((url, init) => {
+  if (url === '/api/tasks') return { body: data }
+  if (url === '/api/tasks/t1/fnos-refresh' && init?.method === 'POST') return { body: { status: 'success', libraries: 1, directories: 2 } }
+  throw new Error('unexpected fetch: ' + url)
+ })
+ const user = userEvent.setup()
+ renderPage()
+ expect(await screen.findByText('飞牛刷新告警：fnos HTTP status 500（已生成文件保留）')).toBeInTheDocument()
+ expect(screen.getByText('生成 2')).toBeInTheDocument()
+ await user.click(screen.getByRole('button', { name: '刷新飞牛' }))
+ expect(await screen.findByText('飞牛已接受刷新：1 个媒体库 / 2 个目录')).toBeInTheDocument()
+ expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url]) => url)).toEqual(['/api/tasks/t1/fnos-refresh'])
 })

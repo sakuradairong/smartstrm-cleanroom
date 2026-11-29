@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/config"
+	"github.com/sakuradairong/smartstrm-cleanroom/internal/fnos"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/history"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/jsonio"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/manifest"
@@ -113,6 +114,11 @@ func buildRuntime(cfg config.Config, historyStore *history.Store) (runtimeState,
 		}
 	}
 	manager.SetHistory(historyStore)
+	fnosClient, err := fnos.New(cfg.FNOS)
+	if err != nil {
+		return runtimeState{}, err
+	}
+	manager.SetFNOS(fnosClient, cfg.FNOS.Refresh)
 	tmdbClient, err := tmdb.New(cfg.TMDB)
 	if err != nil {
 		return runtimeState{}, err
@@ -352,6 +358,8 @@ func (a *App) routes() http.Handler {
 	register("GET /api/bootstrap", a.basicAuth(http.HandlerFunc(a.getBootstrap)))
 	register("GET /api/overview", a.basicAuth(http.HandlerFunc(a.getOverview)))
 	register("GET /api/tasks", a.basicAuth(http.HandlerFunc(a.listTasks)))
+	register("POST /api/fnos/test", a.basicAuth(http.HandlerFunc(a.testFNOS)))
+	register("POST /api/tasks/{id}/fnos-refresh", a.basicAuth(http.HandlerFunc(a.refreshFNOS)))
 	register("POST /api/tasks/{id}/run", a.basicAuth(http.HandlerFunc(a.runTask)))
 	register("POST /api/tasks/{id}/stop", a.basicAuth(http.HandlerFunc(a.stopTask)))
 	register("POST /api/tasks/{id}/full-overwrite", a.basicAuth(http.HandlerFunc(a.fullOverwriteTask)))

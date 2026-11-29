@@ -13,6 +13,7 @@ import (
 
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/config"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/cronexpr"
+	"github.com/sakuradairong/smartstrm-cleanroom/internal/fnos"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/history"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/manifest"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/storage"
@@ -50,16 +51,18 @@ type runtime struct {
 }
 
 type Manager struct {
-	storages    map[string]storage.Storage
-	generator   *Generator
-	tasks       map[string]*runtime
-	watchers    []*pollWatcher
-	ctx         context.Context
-	history     *history.Store
-	enqueueMu   sync.Mutex
-	workers     sync.WaitGroup
-	outstanding int
-	delayed     int
+	fnos         *fnos.Client
+	fnosDefaults config.FNOSRefreshConfig
+	storages     map[string]storage.Storage
+	generator    *Generator
+	tasks        map[string]*runtime
+	watchers     []*pollWatcher
+	ctx          context.Context
+	history      *history.Store
+	enqueueMu    sync.Mutex
+	workers      sync.WaitGroup
+	outstanding  int
+	delayed      int
 }
 
 func ValidateRuntime(tasks []config.TaskConfig, storages map[string]storage.Storage) error {
@@ -277,7 +280,7 @@ func (m *Manager) ResolveTask(name string) (string, config.TaskConfig, error) {
 func cloneTaskConfig(cfg config.TaskConfig) config.TaskConfig {
 	cfg.MediaExt = append([]string(nil), cfg.MediaExt...)
 	cfg.CopyExt = append([]string(nil), cfg.CopyExt...)
-	cfg.Plugins = append([]config.PluginConfig(nil), cfg.Plugins...)
+	cfg.Plugins = config.ClonePlugins(cfg.Plugins)
 	cfg.KeepLocal = append([]string(nil), cfg.KeepLocal...)
 	return cfg
 }
@@ -465,6 +468,14 @@ func (m *Manager) worker(ctx context.Context, rt *runtime) {
 				runConfig = *request.Config
 			}
 			result, err := m.generator.Run(runCtx, runConfig, m.storages[runConfig.StorageID], request.Path)
+			if err == nil {
+				options := m.fnosOptions(runConfig)
+				if options.Enabled && m.fnos != nil {
+					refreshed := m.refreshFNOS(runCtx, runConfig, options, result.refreshDirectories)
+					result.FNOSRefresh = &refreshed
+				}
+			}
+			result.refreshDirectories = nil
 			cancel()
 			rt.mu.Lock()
 			rt.status.Running = false
@@ -487,7 +498,7 @@ func (m *Manager) worker(ctx context.Context, rt *runtime) {
 			if result.DeleteBlocked {
 				eventType = "sync_delete_blocked"
 			}
-			m.record(history.Event{TaskID: rt.config.ID, Type: eventType, Path: request.Path, Created: result.Created, Copied: result.Copied, Removed: result.Removed, Skipped: result.Skipped, Failed: result.Failed, Error: errorText, DeletePlanned: result.DeletePlanned, DeleteLimit: result.DeleteLimit, DeleteBlocked: result.DeleteBlocked})
+			m.record(history.Event{TaskID: rt.config.ID, Type: eventType, Path: request.Path, Created: result.Created, Copied: result.Copied, Removed: result.Removed, Skipped: result.Skipped, Failed: result.Failed, Error: errorText, DeletePlanned: result.DeletePlanned, DeleteLimit: result.DeleteLimit, DeleteBlocked: result.DeleteBlocked, FNOSRefresh: result.FNOSRefresh})
 			rt.operation.Unlock()
 			m.enqueueMu.Lock()
 			m.outstanding--

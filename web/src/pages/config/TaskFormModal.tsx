@@ -1,3 +1,5 @@
+import { FNOSRefreshFields } from "./FNOSFields";
+import type { FNOSRefreshConfig } from "../../api/types";
 import { useEffect, useState } from "react";
 import {
 	Alert,
@@ -11,6 +13,7 @@ import {
 	Modal,
 	Select,
 	Space,
+ Typography,
 } from "antd";
 import { FolderOpenOutlined } from "@ant-design/icons";
 import type { PluginConfig, StorageConfig, TaskConfig } from "../../api/types";
@@ -26,6 +29,8 @@ export interface TaskFormModalProps {
 }
 
 interface TaskFields {
+ fnos_mode: "inherit" | "override";
+ fnos_refresh: FNOSRefreshConfig;
 	id: string;
 	name: string;
 	storage_id: string;
@@ -98,6 +103,8 @@ const newTask = (storageID: string, tasks: TaskConfig[]): TaskFields => ({
 	dir_time_check: false,
 	file_id_mode: false,
 	plugins: "[]",
+ fnos_mode: "inherit",
+ fnos_refresh: { enabled: false },
 });
 
 function fieldsFromTask(task: TaskConfig): TaskFields {
@@ -108,7 +115,9 @@ function fieldsFromTask(task: TaskConfig): TaskFields {
 		media_ext: csvText(task.media_ext),
 		copy_ext: csvText(task.copy_ext),
 		keep_local: csvText(task.keep_local),
-		plugins: JSON.stringify(task.plugins ?? [], null, 2),
+		plugins: JSON.stringify((task.plugins ?? []).filter(p => p.type !== "fnos_refresh"), null, 2),
+ fnos_mode: task.plugins?.some(p => p.type === "fnos_refresh") ? "override" : "inherit",
+ fnos_refresh: [...(task.plugins ?? [])].reverse().find(p => p.type === "fnos_refresh")?.fnos ?? { enabled: false },
 	};
 }
 
@@ -125,7 +134,8 @@ export default function TaskFormModal({
 	const [pluginError, setPluginError] = useState("");
 	const [picker, setPicker] = useState<"source" | "destination" | null>(null);
 	const previous = index >= 0 ? tasks[index] : undefined;
-	const selectedScheduleMode = Form.useWatch("schedule_mode", form) ?? "manual";
+	const fnosMode = Form.useWatch("fnos_mode", form) ?? "inherit";
+ const selectedScheduleMode = Form.useWatch("schedule_mode", form) ?? "manual";
 	const selectedStorage =
 		Form.useWatch("storage_id", form) ?? storages[0]?.id ?? "";
 	const sourceValue = Form.useWatch("source", form) ?? "/";
@@ -174,6 +184,10 @@ export default function TaskFormModal({
 			return;
 		}
 
+        if (values.fnos_mode === "override") {
+          plugins = plugins.filter(p => p.type !== "fnos_refresh");
+          plugins.push({ type: "fnos_refresh", pattern: "", replacement: "", fnos: values.fnos_refresh });
+        }
 		onSave(
 			{
 				id: values.id.trim(),
@@ -352,6 +366,12 @@ export default function TaskFormModal({
 						<Input placeholder="0 3 * * *" />
 					</Form.Item>
 				) : null}
+                <Collapse items={[{ key: "fnos", label: "飞牛影视刷新", forceRender: true, children: <>
+                  <Form.Item name="fnos_mode" label="任务刷新设置"><Select options={[{ value: "inherit", label: "继承全局设置" }, { value: "override", label: "单独配置（可停用本任务刷新）" }]} /></Form.Item>
+                  {fnosMode === "override" && <Form.Item name="fnos_refresh"><FNOSRefreshFields prefix="task-fnos" /></Form.Item>}
+                  <Typography.Text type="secondary">服务地址、HTTPS 和密钥在高级配置中管理。手动刷新使用已应用的任务设置。</Typography.Text>
+                </> }]} />
+
 				<Collapse
 					ghost
 					items={[

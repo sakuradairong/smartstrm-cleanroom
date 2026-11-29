@@ -1,0 +1,24 @@
+{
+  "fnos": {
+    "enabled": false,
+    "endpoint": "https://nas.example:5667",
+    "force_https": true,
+    "insecure_skip_verify": false,
+    "username": "",
+    "password": "",
+    "token": "",
+    "api_key": "",
+    "signing_secret": "",
+    "timeout_seconds": 30,
+    "refresh": {
+      "enabled": false,
+      "path_source": "source",
+      "path_mappings": [{ "from": "/电影", "to": "/vol1/media/电影" }],
+      "library_id": "",
+      "scan_task_root": true,
+      "scan_changed_dirs": true,
+      "directories": [],
+      "remove_missing": false
+    }
+  }
+}

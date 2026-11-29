@@ -158,3 +158,14 @@ test('初始加载失败时显示错误并可重新加载', async () => {
   await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
   expect(screen.queryByText('运行日志加载失败')).not.toBeInTheDocument()
 })
+
+test('飞牛刷新结果和警告独立展示，说明已生成文件保留', async () => {
+ stubFetch(() => ({ body: [
+  makeEvent(2, { type: 'fnos_refresh_warning', fnos_refresh: { status: 'failed', libraries: 0, directories: 0, error: 'fnos HTTP status 500' } }),
+  makeEvent(1, { type: 'fnos_refreshed', fnos_refresh: { status: 'success', libraries: 1, directories: 2 } }),
+ ] }));
+ renderPage();
+ expect(await screen.findByText('飞牛刷新告警')).toBeInTheDocument();
+ expect(screen.getByText('飞牛刷新告警：fnos HTTP status 500（已生成文件保留）')).toBeInTheDocument();
+ expect(screen.getByText('飞牛已接受刷新：1 个媒体库 / 2 个目录')).toBeInTheDocument();
+});

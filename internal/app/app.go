@@ -26,6 +26,7 @@ import (
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/config"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/history"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/jsonio"
+	"github.com/sakuradairong/smartstrm-cleanroom/internal/manifest"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/mediaproxy"
 	renamer "github.com/sakuradairong/smartstrm-cleanroom/internal/rename"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/signature"
@@ -94,7 +95,16 @@ func buildRuntime(cfg config.Config, historyStore *history.Store) (runtimeState,
 	if err := task.ValidateRuntime(cfg.Tasks, storages); err != nil {
 		return runtimeState{}, err
 	}
-	manager := task.NewManager(cfg.Tasks, storages, task.NewGenerator(cfg.PublicURL, cfg.WebhookToken, cfg.Plugins...))
+	manifestDir := ""
+	if cfg.Path != "" {
+		dataDir, err := filepath.Abs(filepath.Dir(cfg.Path))
+		if err != nil {
+			return runtimeState{}, err
+		}
+		manifestDir = filepath.Join(dataDir, "manifests")
+	}
+	generator := task.NewGenerator(cfg.PublicURL, cfg.WebhookToken, cfg.Plugins...).WithManifestStore(manifest.New(manifestDir))
+	manager := task.NewManager(cfg.Tasks, storages, generator)
 	if historyStore == nil {
 		historyPath, historyMax := historySettings(cfg)
 		historyStore, err = history.New(historyPath, historyMax)
@@ -347,6 +357,7 @@ func (a *App) routes() http.Handler {
 	register("POST /api/tasks/{id}/full-overwrite", a.basicAuth(http.HandlerFunc(a.fullOverwriteTask)))
 	register("POST /api/tasks/{id}/replace-content", a.basicAuth(http.HandlerFunc(a.replaceTaskContent)))
 	register("GET /api/tasks/{id}/generated", a.basicAuth(http.HandlerFunc(a.previewTaskGenerated)))
+	register("GET /api/tasks/{id}/manifest", a.basicAuth(http.HandlerFunc(a.getTaskManifest)))
 	register("DELETE /api/tasks/{id}/generated", a.basicAuth(http.HandlerFunc(a.clearTaskGenerated)))
 	register("POST /api/tasks/{id}/covers", a.basicAuth(http.HandlerFunc(a.extractTaskCovers)))
 	register("GET /api/tasks/{id}/preview", a.basicAuth(http.HandlerFunc(a.previewTask)))
@@ -496,7 +507,7 @@ func (a *App) replaceTaskContent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) clearTaskGenerated(w http.ResponseWriter, r *http.Request) {
-	result, err := a.manager.Clear(r.PathValue("id"), false)
+	result, err := a.manager.ClearContext(r.Context(), r.PathValue("id"), false)
 	if err != nil {
 		writeError(w, http.StatusConflict, err)
 		return
@@ -505,13 +516,23 @@ func (a *App) clearTaskGenerated(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) previewTaskGenerated(w http.ResponseWriter, r *http.Request) {
-	result, err := a.manager.Clear(r.PathValue("id"), true)
+	result, err := a.manager.ClearContext(r.Context(), r.PathValue("id"), true)
 	if err != nil {
 		writeError(w, http.StatusConflict, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (a *App) getTaskManifest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	doc, err := a.manager.OutputManifest(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
 }
 
 func (a *App) extractTaskCovers(w http.ResponseWriter, r *http.Request) {

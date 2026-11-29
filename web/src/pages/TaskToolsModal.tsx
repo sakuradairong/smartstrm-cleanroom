@@ -1,6 +1,8 @@
 import { useState } from 'react'
-import { App, Button, Input, Modal, Popconfirm, Radio, Space, Switch, Typography } from 'antd'
+import { App, Button, Input, Modal, Popconfirm, Radio, Space, Switch, Table, Typography } from 'antd'
 import { deleteJSON, getJSON, postJSON } from '../api/client'
+import type { OutputEntry, OutputManifest } from '../api/types'
+import { formatTimestamp } from '../format'
 
 type Tool = 'replace' | 'overwrite' | 'covers' | 'clear'
 
@@ -18,6 +20,8 @@ interface CoverResult {
 }
 
 interface ClearResult {
+	readonly managed_strm?: number
+	readonly managed_assets?: number
   readonly scanned: number
   readonly planned: number
   readonly removed: number
@@ -47,12 +51,14 @@ export default function TaskToolsModal({ taskId, open, onClose, onChanged }: Tas
   const [coverOverwrite, setCoverOverwrite] = useState(false)
   const [coverPreview, setCoverPreview] = useState<CoverResult | null>(null)
   const [clearPreview, setClearPreview] = useState<ClearResult | null>(null)
+  const [manifest, setManifest] = useState<OutputManifest | null>(null)
 
   const switchTool = (next: Tool) => {
     setTool(next)
     setReplacePreview(null)
     setCoverPreview(null)
     setClearPreview(null)
+    setManifest(null)
   }
 
   const run = async (action: () => Promise<void>) => {
@@ -121,8 +127,9 @@ export default function TaskToolsModal({ taskId, open, onClose, onChanged }: Tas
   const clearGenerated = () =>
     run(async () => {
       const result = await deleteJSON<ClearResult>(`/api/tasks/${taskId}/generated`)
-      message.success(`已清除 ${result.removed} 个 STRM 文件`)
+      message.success(`已清除 ${result.removed} 个受管文件`)
       setClearPreview(null)
+      setManifest(null)
       onChanged()
     })
 
@@ -255,12 +262,13 @@ export default function TaskToolsModal({ taskId, open, onClose, onChanged }: Tas
         {tool === 'clear' && (
           <Space direction="vertical" style={{ width: '100%' }}>
             <Typography.Text type="secondary">
-              仅删除当前签名密钥可验证且属于该任务源路径的 STRM。原始媒体、字幕、海报及无法确认归属的文件会保留。
+              仅删除输出清单中属于该任务且内容未变的 STRM 和复制的附属文件。旧任务通过签名校验衔接 STRM；无法确认归属或已被修改的用户文件会保留。
             </Typography.Text>
             {clearPreview && (
               <Typography.Text>
-                扫描 {clearPreview.scanned} 个 STRM，可清除 {clearPreview.planned} 个，保留{' '}
+                扫描 {clearPreview.scanned} 个候选文件，可清除 {clearPreview.planned} 个，保留{' '}
                 {clearPreview.kept} 个
+                {'；'}受管 STRM {clearPreview.managed_strm ?? clearPreview.planned} 个，受管附属文件 {clearPreview.managed_assets ?? 0} 个
               </Typography.Text>
             )}
             <Space>
@@ -271,10 +279,15 @@ export default function TaskToolsModal({ taskId, open, onClose, onChanged }: Tas
               >
                 检查可清理文件
               </Button>
+              <Button loading={loading} onClick={() => void run(async () => {
+                setManifest(await getJSON<OutputManifest>(`/api/tasks/${encodeURIComponent(taskId)}/manifest`))
+              })}>
+                查看输出清单
+              </Button>
               {clearPreview && clearPreview.planned > 0 && (
                 <Popconfirm
                   title="确认清除"
-                  description={`将删除 ${clearPreview.planned} 个已验证的 STRM，并保留 ${clearPreview.kept} 个无法确认归属的 STRM。`}
+                  description={`将删除 ${clearPreview.planned} 个已验证的受管文件，并保留 ${clearPreview.kept} 个文件。`}
                   okText="删除"
                   cancelText="取消"
                   okButtonProps={{ danger: true }}
@@ -286,6 +299,27 @@ export default function TaskToolsModal({ taskId, open, onClose, onChanged }: Tas
                 </Popconfirm>
               )}
             </Space>
+            {manifest && (
+              <>
+                <Typography.Text type="secondary">
+                  {manifest.exists ? `输出清单记录 ${Object.keys(manifest.entries).length} 个文件；实际可清除数量以重新检查为准。` : '尚未建立输出清单；首次运行会衔接已验证的旧 STRM。'}
+                </Typography.Text>
+                <Table<OutputEntry>
+                  size="small"
+                  rowKey="relative_path"
+                  dataSource={Object.values(manifest.entries).sort((a, b) => a.relative_path.localeCompare(b.relative_path))}
+                  pagination={{ pageSize: 10, showSizeChanger: false }}
+                  scroll={{ x: 660 }}
+                  columns={[
+                    { title: '输出相对路径', dataIndex: 'relative_path' },
+                    { title: '类型', dataIndex: 'kind', render: (kind: string) => kind === 'strm' ? 'STRM' : '附属文件' },
+                    { title: '源存储', dataIndex: 'storage_id' },
+                    { title: '源路径', dataIndex: 'source_path' },
+                    { title: '更新时间', dataIndex: 'updated_at', render: formatTimestamp },
+                  ]}
+                />
+              </>
+            )}
           </Space>
         )}
       </Space>

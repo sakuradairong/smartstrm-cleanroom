@@ -82,6 +82,13 @@ test('渲染初始历史行，时间与事件使用中文界面格式', async ()
   expect(screen.queryByText('failed')).not.toBeInTheDocument()
 })
 
+test('删除上限告警展示计划数、阈值与零删除', async () => {
+  stubFetch(() => ({ body: [makeEvent(1, { type: 'sync_delete_blocked', delete_blocked: true, delete_planned: 31, delete_limit: 20, removed: 0, error: 'structured cap' })] }))
+  renderPage()
+  expect(await screen.findByText('删除保护')).toBeInTheDocument()
+  expect(screen.getByText('自动同步删除已中止：计划删除 31 个文件，超过上限 20；本次同步删除 0 个文件')).toBeInTheDocument()
+})
+
 test('SSE 注入新事件后新行出现在最前', async () => {
   stubFetch((url) => {
     if (url === '/api/history?limit=200') return { body: [makeEvent(1, { path: '/movies/a.mkv' })] }

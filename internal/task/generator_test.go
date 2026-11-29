@@ -80,7 +80,8 @@ func TestGeneratorCreatesCopiesFiltersAndSynchronizes(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(sourceRoot, "shows", "Season 1", "Episode 01 WEB.mkv"), []byte("video"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(sourceRoot, "shows", "poster.jpg"), []byte("poster"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(sourceRoot, "shows", "sample.mkv"), []byte("sample"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(destination, "stale.strm"), []byte("old"), 0o644))
+	// Legacy outputs must carry a valid task-scoped signature to be adopted.
+	require.NoError(t, os.WriteFile(filepath.Join(destination, "stale.strm"), []byte(NewGenerator("http://localhost:8024", "token").streamURL("media", "/shows/stale.mkv")+"\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(destination, "keep.nfo"), []byte("metadata"), 0o644))
 	local, err := storage.NewLocal(sourceRoot)
 	require.NoError(t, err)

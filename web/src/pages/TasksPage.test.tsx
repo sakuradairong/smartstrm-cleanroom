@@ -107,6 +107,14 @@ test('渲染任务行与状态徽标', async () => {
   expect(screen.getByText('显示 2 / 2 个任务')).toBeInTheDocument()
 })
 
+test('同步删除超限显示删除保护与零删除结果', async () => {
+  stubFetch(() => ({ body: { tasks: [makeTask()], statuses: [makeStatus({ result: { delete_blocked: true, delete_planned: 31, delete_limit: 20, removed: 0 }, error: 'structured cap' })] } }))
+  renderPage()
+  expect(await screen.findByText('删除保护')).toBeInTheDocument()
+  expect(screen.getByText('自动同步删除已中止：计划删除 31 个文件，超过上限 20；本次同步删除 0 个文件')).toBeInTheDocument()
+  expect(screen.getByText('删除 0')).toBeInTheDocument()
+})
+
 test('添加任务入口跳转到配置页并请求打开新增表单', async () => {
   stubFetch((url) => {
     if (url === '/api/tasks') return { body: { tasks: [], statuses: [] } }

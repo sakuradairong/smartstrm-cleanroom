@@ -21,10 +21,12 @@ type ReplaceResult struct {
 }
 
 type ClearResult struct {
-	Scanned int `json:"scanned"`
-	Planned int `json:"planned"`
-	Removed int `json:"removed"`
-	Kept    int `json:"kept"`
+	Scanned       int `json:"scanned"`
+	Planned       int `json:"planned"`
+	Removed       int `json:"removed"`
+	Kept          int `json:"kept"`
+	ManagedSTRM   int `json:"managed_strm"`
+	ManagedAssets int `json:"managed_assets"`
 }
 
 type CoverOptions struct {
@@ -206,6 +208,10 @@ func extractCover(parent context.Context, input, cover string, options CoverOpti
 }
 
 func ReplaceSTRMContent(root, from, to string, preview bool) (ReplaceResult, error) {
+	return replaceSTRMContent(root, from, to, preview, nil)
+}
+
+func replaceSTRMContent(root, from, to string, preview bool, recorded func(string, []byte, []byte) error) (ReplaceResult, error) {
 	if from == "" {
 		return ReplaceResult{}, fmt.Errorf("search text must not be empty")
 	}
@@ -214,11 +220,8 @@ func ReplaceSTRMContent(root, from, to string, preview bool) (ReplaceResult, err
 		return ReplaceResult{}, err
 	}
 	result := ReplaceResult{}
-	err = filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".strm") {
+	err = pathpolicy.WalkFiles(context.Background(), root, func(parent *os.File, current string, entry os.DirEntry) error {
+		if !strings.EqualFold(filepath.Ext(entry.Name()), ".strm") {
 			return nil
 		}
 		info, err := entry.Info()
@@ -229,7 +232,7 @@ func ReplaceSTRMContent(root, from, to string, preview bool) (ReplaceResult, err
 			return nil
 		}
 		result.Scanned++
-		data, err := os.ReadFile(current)
+		data, err := pathpolicy.ReadFileAt(parent, entry.Name(), 64<<10)
 		if err != nil {
 			return err
 		}
@@ -241,7 +244,13 @@ func ReplaceSTRMContent(root, from, to string, preview bool) (ReplaceResult, err
 		if preview {
 			return nil
 		}
-		return writeAtomic(current, []byte(updated))
+		if err := writeAtomic(current, []byte(updated)); err != nil {
+			return err
+		}
+		if recorded != nil {
+			return recorded(current, data, []byte(updated))
+		}
+		return nil
 	})
 	return result, err
 }

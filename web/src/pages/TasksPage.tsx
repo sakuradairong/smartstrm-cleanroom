@@ -7,6 +7,7 @@ import { getJSON, postJSON } from '../api/client'
 import type { TaskConfig, TaskResult, TaskStatus, TasksResponse } from '../api/types'
 import { usePolling } from '../hooks/usePolling'
 import TaskToolsModal from './TaskToolsModal'
+import { deletionGuardText } from '../format'
 
 function statusOf(statuses: TaskStatus[], taskId: string): TaskStatus | undefined {
   return statuses.find((s) => s.task_id === taskId)
@@ -15,6 +16,8 @@ function statusOf(statuses: TaskStatus[], taskId: string): TaskStatus | undefine
 function StatusBadge({ status }: { status?: TaskStatus }) {
   const badge = status?.running
     ? { status: 'processing' as const, text: '运行中' }
+	: status?.result.delete_blocked
+	  ? { status: 'warning' as const, text: '删除保护' }
     : status?.stopped
       ? { status: 'default' as const, text: '已停止' }
       : status?.error
@@ -32,7 +35,9 @@ function ResultText({ result, error }: { result?: TaskResult; error?: string }) 
   const r = result ?? {}
   return (
     <Space direction="vertical" size={0}>
-      {error ? <Typography.Text type="danger">{error}</Typography.Text> : null}
+      {r.delete_blocked
+        ? <Typography.Text type="warning">{deletionGuardText(r)}</Typography.Text>
+        : error ? <Typography.Text type="danger">{error}</Typography.Text> : null}
       <span>
         <span className="management-nowrap">生成 {r.created || 0}</span>
         {' / '}

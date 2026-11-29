@@ -107,23 +107,24 @@ type StorageConfig struct {
 }
 
 type TaskConfig struct {
-	ID           string         `json:"id"`
-	Name         string         `json:"name"`
-	StorageID    string         `json:"storage_id"`
-	Source       string         `json:"source"`
-	Destination  string         `json:"destination"`
-	Schedule     string         `json:"schedule"`
-	FileIDMode   bool           `json:"file_id_mode"`
-	DirTimeCheck bool           `json:"dir_time_check"`
-	Watch        bool           `json:"watch"`
-	Incremental  bool           `json:"incremental"`
-	SyncDelete   bool           `json:"sync_delete"`
-	MediaExt     []string       `json:"media_ext"`
-	CopyExt      []string       `json:"copy_ext"`
-	MinSize      int64          `json:"min_size"`
-	MaxSize      int64          `json:"max_size"`
-	Plugins      []PluginConfig `json:"plugins"`
-	KeepLocal    []string       `json:"keep_local"`
+	ID                 string         `json:"id"`
+	Name               string         `json:"name"`
+	StorageID          string         `json:"storage_id"`
+	Source             string         `json:"source"`
+	Destination        string         `json:"destination"`
+	Schedule           string         `json:"schedule"`
+	FileIDMode         bool           `json:"file_id_mode"`
+	DirTimeCheck       bool           `json:"dir_time_check"`
+	Watch              bool           `json:"watch"`
+	Incremental        bool           `json:"incremental"`
+	SyncDelete         bool           `json:"sync_delete"`
+	SyncDeleteMaxCount int            `json:"sync_delete_max_count,omitempty"`
+	MediaExt           []string       `json:"media_ext"`
+	CopyExt            []string       `json:"copy_ext"`
+	MinSize            int64          `json:"min_size"`
+	MaxSize            int64          `json:"max_size"`
+	Plugins            []PluginConfig `json:"plugins"`
+	KeepLocal          []string       `json:"keep_local"`
 }
 
 type PluginConfig struct {
@@ -559,6 +560,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	for _, task := range c.Tasks {
+		if task.SyncDeleteMaxCount < 0 {
+			return fmt.Errorf("task %q sync_delete_max_count must not be negative", task.ID)
+		}
 		if task.ID == "" || task.StorageID == "" || task.Destination == "" {
 			return errors.New("every task needs id, storage_id and destination")
 		}

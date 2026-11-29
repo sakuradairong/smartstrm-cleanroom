@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Alert, Button, Empty, Input, Space, Table, Tag, Typography } from "antd";
 import type { TableProps } from "antd";
 import type { HistoryEvent } from "../api/types";
-import { formatTimestamp } from "../format";
+import { deletionGuardText, formatTimestamp } from "../format";
 import { useHistoryStream } from "../hooks/useHistoryStream";
 import { useSearchParams } from "react-router";
 
@@ -12,11 +12,13 @@ const EVENT_LABELS: Record<string, string> = {
 	completed: "已完成",
 	failed: "失败",
 	stopped: "已停止",
+	sync_delete_blocked: "删除保护",
 };
 
 // 与旧 UI 运行时（renderIndexHTML 注入后的 renderHistory）一致：
 // 有错误显示 error + 失败计数，否则显示各项计数（含失败）
 function resultText(event: HistoryEvent): string {
+	if (event.delete_blocked) return deletionGuardText(event);
 	if (event.error) return `${event.error} / 失败 ${event.failed || 0}`;
 	return `生成 ${event.created || 0} / 复制 ${event.copied || 0} / 删除 ${event.removed || 0} / 跳过 ${event.skipped || 0} / 失败 ${event.failed || 0}`;
 }
@@ -55,7 +57,7 @@ export default function HistoryPage() {
 			render: (_, event) => (
 				<Tag
 					color={
-						event.type === "failed"
+						event.delete_blocked ? "orange" : event.type === "failed"
 							? "red"
 							: event.type === "completed"
 								? "green"

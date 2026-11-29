@@ -45,6 +45,16 @@ func OpenDirectory(name string, create bool) (*os.File, error) {
 }
 
 func AtomicFile(ctx context.Context, target string, write func(io.Writer) error) error {
+	return atomicFileMode(ctx, target, 0644, false, write)
+}
+
+// AtomicPrivateFile publishes sensitive state using the same pinned-directory
+// protocol as outputs, with 0600 permissions and a durable directory rename.
+func AtomicPrivateFile(ctx context.Context, target string, write func(io.Writer) error) error {
+	return atomicFileMode(ctx, target, 0600, true, write)
+}
+
+func atomicFileMode(ctx context.Context, target string, mode os.FileMode, syncDirectory bool, write func(io.Writer) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -68,7 +78,7 @@ func AtomicFile(ctx context.Context, target string, write func(io.Writer) error)
 		err = ctx.Err()
 	}
 	if err == nil {
-		err = file.Chmod(0644)
+		err = file.Chmod(mode)
 	}
 	if err == nil {
 		err = file.Sync()
@@ -83,7 +93,13 @@ func AtomicFile(ctx context.Context, target string, write func(io.Writer) error)
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	return unix.Renameat(int(dir.Fd()), temporary, int(dir.Fd()), filepath.Base(target))
+	if err := unix.Renameat(int(dir.Fd()), temporary, int(dir.Fd()), filepath.Base(target)); err != nil {
+		return err
+	}
+	if syncDirectory {
+		return dir.Sync()
+	}
+	return nil
 }
 
 // WalkFiles never follows symlinks. Operations in visit are relative to the

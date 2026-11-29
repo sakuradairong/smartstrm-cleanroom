@@ -40,6 +40,7 @@ interface TaskFields {
 	keep_local: string;
 	incremental: boolean;
 	sync_delete: boolean;
+	sync_delete_max_count: number;
 	watch: boolean;
 	dir_time_check: boolean;
 	file_id_mode: boolean;
@@ -92,6 +93,7 @@ const newTask = (storageID: string, tasks: TaskConfig[]): TaskFields => ({
 	keep_local: "",
 	incremental: true,
 	sync_delete: false,
+	sync_delete_max_count: 0,
 	watch: false,
 	dir_time_check: false,
 	file_id_mode: false,
@@ -101,6 +103,7 @@ const newTask = (storageID: string, tasks: TaskConfig[]): TaskFields => ({
 function fieldsFromTask(task: TaskConfig): TaskFields {
 	return {
 		...task,
+		sync_delete_max_count: task.sync_delete_max_count ?? 0,
 		schedule_mode: scheduleMode(task.schedule),
 		media_ext: csvText(task.media_ext),
 		copy_ext: csvText(task.copy_ext),
@@ -189,6 +192,7 @@ export default function TaskFormModal({
 				keep_local: csv(values.keep_local),
 				incremental: Boolean(values.incremental),
 				sync_delete: Boolean(values.sync_delete),
+				sync_delete_max_count: Number(values.sync_delete_max_count || 0),
 				watch: Boolean(values.watch),
 				dir_time_check: Boolean(values.dir_time_check),
 				file_id_mode: Boolean(values.file_id_mode),
@@ -389,6 +393,14 @@ export default function TaskFormModal({
 										extra="多个名称用英文逗号分隔；不确定请留空。"
 									>
 										<Input placeholder="例如 poster.jpg" />
+									</Form.Item>
+									<Form.Item
+										label="自动同步删除上限"
+										name="sync_delete_max_count"
+										extra="0 为不限制；建议设阈值，防止远端偶发空目录误删。单次计划删除文件数超过上限时，整批中止，删除 0 个文件。包含受管 STRM 和附属文件，仅用于自动同步删除。"
+										rules={[{ type: "integer", min: 0, message: "请输入大于等于 0 的整数" }]}
+									>
+										<InputNumber min={0} precision={0} style={{ width: 200 }} />
 									</Form.Item>
 									<Space wrap>
 										<Form.Item name="incremental" valuePropName="checked">

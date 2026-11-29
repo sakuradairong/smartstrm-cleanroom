@@ -5,8 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
-	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -15,7 +14,7 @@ import (
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/config"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/cronexpr"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/history"
-	"github.com/sakuradairong/smartstrm-cleanroom/internal/signature"
+	"github.com/sakuradairong/smartstrm-cleanroom/internal/manifest"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/storage"
 )
 
@@ -65,6 +64,9 @@ type Manager struct {
 
 func ValidateRuntime(tasks []config.TaskConfig, storages map[string]storage.Storage) error {
 	for _, taskConfig := range tasks {
+		if taskConfig.SyncDeleteMaxCount < 0 {
+			return fmt.Errorf("task %q sync_delete_max_count must not be negative", taskConfig.ID)
+		}
 		if taskConfig.Watch {
 			if _, ok := storages[taskConfig.StorageID].(*storage.Local); !ok {
 				return fmt.Errorf("task %q: watch requires local storage", taskConfig.ID)
@@ -322,10 +324,28 @@ func (m *Manager) ReplaceContent(taskID, from, to string, preview bool) (Replace
 		return ReplaceResult{}, fmt.Errorf("task %q is running", taskID)
 	}
 	defer rt.operation.Unlock()
-	return ReplaceSTRMContent(cfg.Destination, from, to, preview)
+	doc, err := m.generator.manifests.Load(id, cfg.Destination)
+	if err != nil {
+		return ReplaceResult{}, err
+	}
+	return replaceSTRMContent(cfg.Destination, from, to, preview, func(target string, before, after []byte) error {
+		rel, err := filepath.Rel(cfg.Destination, target)
+		if err != nil {
+			return err
+		}
+		entry, owned := doc.Entries[filepath.ToSlash(rel)]
+		if !owned || entry.StorageID != cfg.StorageID || !sourceInScope(cfg, entry.SourcePath) || entry.SHA256 != digestBytes(before) {
+			return nil
+		}
+		return m.generator.recordOutput(context.Background(), cfg, target, entry.SourcePath, entry.Kind, digestBytes(after), int64(len(after)))
+	})
 }
 
 func (m *Manager) Clear(taskID string, preview bool) (ClearResult, error) {
+	return m.ClearContext(context.Background(), taskID, preview)
+}
+
+func (m *Manager) ClearContext(ctx context.Context, taskID string, preview bool) (ClearResult, error) {
 	id, cfg, err := m.ResolveTask(taskID)
 	if err != nil {
 		return ClearResult{}, err
@@ -335,44 +355,20 @@ func (m *Manager) Clear(taskID string, preview bool) (ClearResult, error) {
 		return ClearResult{}, fmt.Errorf("task %q is running", taskID)
 	}
 	defer rt.operation.Unlock()
-	return ClearGenerated(cfg.Destination, preview, func(data []byte) bool {
-		parsed, err := url.Parse(strings.TrimSpace(string(data)))
-		if err != nil {
-			return false
-		}
-		base, err := url.Parse(strings.TrimRight(m.generator.publicURL, "/") + "/stream/")
-		if err != nil {
-			return false
-		}
-		if parsed.Scheme != base.Scheme || parsed.Host != base.Host || parsed.User != nil || parsed.Fragment != "" || parsed.Path != base.Path+cfg.StorageID {
-			return false
-		}
-		q := parsed.Query()
-		locator := q.Get("path")
-		id := q.Get("id")
-		if (locator == "") == (id == "") {
-			return false
-		}
-		if id != "" {
-			locator = "id:" + id
-		}
-		if !signature.Valid(m.generator.token, cfg.StorageID, locator, q.Get("sig")) {
-			return false
-		}
-		if id != "" {
-			provider, ok := m.storages[cfg.StorageID].(storage.FileIDStorage)
-			if !ok {
-				return false
-			}
-			locator, err = provider.ResolveFileID(context.Background(), id)
-			if err != nil {
-				return false
-			}
-		}
-		root := storage.CleanRemote(cfg.Source)
-		cleaned := storage.CleanRemoteExact(locator)
-		return path.Base(parsed.Path) == cfg.StorageID && (cleaned == root || strings.HasPrefix(cleaned, strings.TrimRight(root, "/")+"/"))
-	})
+	return m.generator.clearOutputs(ctx, cfg, m.storages[cfg.StorageID], preview)
+}
+
+func (m *Manager) OutputManifest(taskID string) (manifest.Document, error) {
+	id, cfg, err := m.ResolveTask(taskID)
+	if err != nil {
+		return manifest.Document{}, err
+	}
+	rt := m.tasks[id]
+	if !rt.operation.TryLock() {
+		return manifest.Document{}, fmt.Errorf("task %q is running", taskID)
+	}
+	defer rt.operation.Unlock()
+	return m.generator.manifests.Load(id, cfg.Destination)
 }
 
 func (m *Manager) ExtractCovers(ctx context.Context, taskID string, options CoverOptions) (CoverResult, error) {
@@ -488,7 +484,10 @@ func (m *Manager) worker(ctx context.Context, rt *runtime) {
 			} else if err != nil {
 				eventType, errorText = "failed", err.Error()
 			}
-			m.record(history.Event{TaskID: rt.config.ID, Type: eventType, Path: request.Path, Created: result.Created, Copied: result.Copied, Removed: result.Removed, Skipped: result.Skipped, Failed: result.Failed, Error: errorText})
+			if result.DeleteBlocked {
+				eventType = "sync_delete_blocked"
+			}
+			m.record(history.Event{TaskID: rt.config.ID, Type: eventType, Path: request.Path, Created: result.Created, Copied: result.Copied, Removed: result.Removed, Skipped: result.Skipped, Failed: result.Failed, Error: errorText, DeletePlanned: result.DeletePlanned, DeleteLimit: result.DeleteLimit, DeleteBlocked: result.DeleteBlocked})
 			rt.operation.Unlock()
 			m.enqueueMu.Lock()
 			m.outstanding--

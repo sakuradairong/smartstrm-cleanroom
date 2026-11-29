@@ -93,10 +93,10 @@ test('全量覆写需要危险确认后才发出 POST', async () => {
 test('清除生成文件先预览计数再确认调用 DELETE', async () => {
   const fetchMock = stubFetch((url, init) => {
     if (url === '/api/tasks/t1/generated' && (!init?.method || init.method === 'GET')) {
-      return { body: { scanned: 2, planned: 1, removed: 0, kept: 1 } }
+      return { body: { scanned: 3, planned: 2, removed: 0, kept: 1, managed_strm: 1, managed_assets: 1 } }
     }
     if (url === '/api/tasks/t1/generated' && init?.method === 'DELETE') {
-      return { body: { scanned: 2, planned: 1, removed: 1, kept: 1 } }
+      return { body: { scanned: 3, planned: 2, removed: 2, kept: 1, managed_strm: 1, managed_assets: 1 } }
     }
     throw new Error('unexpected fetch: ' + url)
   })
@@ -105,7 +105,7 @@ test('清除生成文件先预览计数再确认调用 DELETE', async () => {
   const dialog = await screen.findByRole('dialog')
   await user.click(within(dialog).getByText('清除生成文件'))
   await user.click(within(dialog).getByRole('button', { name: '检查可清理文件' }))
-  expect(await within(dialog).findByText('扫描 2 个 STRM，可清除 1 个，保留 1 个')).toBeInTheDocument()
+  expect(await within(dialog).findByText('扫描 3 个候选文件，可清除 2 个，保留 1 个；受管 STRM 1 个，受管附属文件 1 个')).toBeInTheDocument()
   expect(fetchMock).toHaveBeenCalledTimes(1)
   expect(fetchMock.mock.calls[0][0]).toBe('/api/tasks/t1/generated')
   expect(fetchMock.mock.calls[0][1]).toBeUndefined()
@@ -114,7 +114,7 @@ test('清除生成文件先预览计数再确认调用 DELETE', async () => {
     expect.objectContaining({ method: 'DELETE' }),
   )
   await user.click(within(dialog).getByRole('button', { name: '确认清除' }))
-  await screen.findByText(/将删除 1 个已验证的 STRM，并保留 1 个无法确认归属的 STRM/)
+  await screen.findByText(/将删除 2 个已验证的受管文件，并保留 1 个文件/)
   await user.click(screen.getByRole('button', { name: /删\s*除/ }))
   await waitFor(() => {
     expect(fetchMock).toHaveBeenCalledWith(
@@ -122,8 +122,30 @@ test('清除生成文件先预览计数再确认调用 DELETE', async () => {
       expect.objectContaining({ method: 'DELETE' }),
     )
   })
-  expect(await screen.findByText('已清除 1 个 STRM 文件')).toBeInTheDocument()
+  expect(await screen.findByText('已清除 2 个受管文件')).toBeInTheDocument()
   expect(onChanged).toHaveBeenCalled()
+})
+
+test('工具箱可只读查看任务输出清单的源路径与附属类型', async () => {
+  const fetchMock = stubFetch((url) => {
+    if (url === '/api/tasks/t1/manifest') return { body: {
+      task_id: 't1', destination: '/strm/films', exists: true,
+      entries: { 'Film.mkv.nfo': { relative_path: 'Film.mkv.nfo', kind: 'asset', storage_id: 'local', source_path: '/films/Film.nfo', updated_at: '2026-11-29T10:00:00Z' } },
+    } }
+    throw new Error('unexpected fetch: ' + url)
+  })
+  const user = userEvent.setup()
+  renderModal()
+  const dialog = await screen.findByRole('dialog')
+  await user.click(within(dialog).getByText('清除生成文件'))
+  await user.click(within(dialog).getByRole('button', { name: '查看输出清单' }))
+  expect(await screen.findByText('/films/Film.nfo')).toBeInTheDocument()
+  expect(screen.getByText('Film.mkv.nfo')).toBeInTheDocument()
+  expect(screen.getByText('附属文件')).toBeInTheDocument()
+  expect(screen.getByText(/输出清单记录 1 个文件/)).toBeInTheDocument()
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  expect(fetchMock.mock.calls[0][1]).toBeUndefined()
+  expect(within(dialog).queryByRole('button', { name: '确认清除' })).not.toBeInTheDocument()
 })
 
 test('封面提取按后端 CoverOptions 字段两段式提交', async () => {

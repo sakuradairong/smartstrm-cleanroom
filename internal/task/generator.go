@@ -2,9 +2,12 @@ package task
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path"
@@ -15,18 +18,24 @@ import (
 	"unicode/utf8"
 
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/config"
+	"github.com/sakuradairong/smartstrm-cleanroom/internal/manifest"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/pathpolicy"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/signature"
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/storage"
 )
 
 type Result struct {
-	Scanned int `json:"scanned"`
-	Created int `json:"created"`
-	Copied  int `json:"copied"`
-	Removed int `json:"removed"`
-	Skipped int `json:"skipped"`
-	Failed  int `json:"failed"`
+	Scanned       int  `json:"scanned"`
+	Created       int  `json:"created"`
+	Copied        int  `json:"copied"`
+	Removed       int  `json:"removed"`
+	Skipped       int  `json:"skipped"`
+	Failed        int  `json:"failed"`
+	ManagedSTRM   int  `json:"managed_strm,omitempty"`
+	ManagedAssets int  `json:"managed_assets,omitempty"`
+	DeletePlanned int  `json:"delete_planned,omitempty"`
+	DeleteLimit   int  `json:"delete_limit,omitempty"`
+	DeleteBlocked bool `json:"delete_blocked,omitempty"`
 }
 
 const maximumEntryFailureDetails = 20
@@ -76,13 +85,23 @@ type Generator struct {
 	publicURL string
 	token     string
 	plugins   []config.PluginConfig
+	manifests *manifest.Store
 }
 
 func NewGenerator(publicURL, token string, plugins ...config.PluginConfig) *Generator {
-	return &Generator{publicURL: strings.TrimRight(publicURL, "/"), token: token, plugins: append([]config.PluginConfig(nil), plugins...)}
+	return &Generator{publicURL: strings.TrimRight(publicURL, "/"), token: token, plugins: append([]config.PluginConfig(nil), plugins...), manifests: manifest.New("")}
+}
+
+// WithManifestStore is configured before the generator is shared with workers.
+func (g *Generator) WithManifestStore(store *manifest.Store) *Generator {
+	g.manifests = store
+	return g
 }
 
 func (g *Generator) Run(ctx context.Context, cfg config.TaskConfig, source storage.Storage, overridePath string) (Result, error) {
+	if cfg.SyncDeleteMaxCount < 0 {
+		return Result{}, fmt.Errorf("sync_delete_max_count must not be negative")
+	}
 	cfg.Plugins = append(append([]config.PluginConfig(nil), g.plugins...), cfg.Plugins...)
 	root := storage.CleanRemote(cfg.Source)
 	current := root
@@ -93,6 +112,9 @@ func (g *Generator) Run(ctx context.Context, cfg config.TaskConfig, source stora
 		return Result{}, fmt.Errorf("override path %q is outside task source %q", current, root)
 	}
 	result := Result{}
+	if err := g.initializeManifest(ctx, cfg, source); err != nil {
+		return result, fmt.Errorf("initialize output manifest: %w", err)
+	}
 	expected := make(map[string]struct{})
 	failures := &entryFailures{}
 	err := g.walk(ctx, cfg, source, root, current, expected, &result, failures)
@@ -106,7 +128,23 @@ func (g *Generator) Run(ctx context.Context, cfg config.TaskConfig, source stora
 		return result, err
 	}
 	if cfg.SyncDelete && overridePath == "" {
-		removed, err := removeStale(ctx, cfg.Destination, expected, cfg.KeepLocal, cfg.CopyExt)
+		doc, err := g.manifests.Load(cfg.ID, cfg.Destination)
+		if err != nil {
+			return result, err
+		}
+		summary, plan, err := g.planOutputs(ctx, cfg, source, doc, expected, true)
+		result.ManagedSTRM, result.ManagedAssets = summary.ManagedSTRM, summary.ManagedAssets
+		result.DeletePlanned, result.DeleteLimit = len(plan), cfg.SyncDeleteMaxCount
+		if err != nil {
+			return result, err
+		}
+		if cfg.SyncDeleteMaxCount > 0 && len(plan) > cfg.SyncDeleteMaxCount {
+			result.DeleteBlocked = true
+			err := &DeletionCapError{Planned: len(plan), Limit: cfg.SyncDeleteMaxCount}
+			slog.Warn("sync_delete_blocked", "task", cfg.ID, "delete_planned", len(plan), "delete_limit", cfg.SyncDeleteMaxCount, "removed", 0, "error", err)
+			return result, err
+		}
+		removed, err := g.executeOutputPlan(ctx, cfg, plan)
 		result.Removed = removed
 		if err != nil {
 			return result, err
@@ -308,15 +346,20 @@ func (g *Generator) walk(ctx context.Context, cfg config.TaskConfig, source stor
 			}
 			relative = path.Join(path.Dir(relative), copiedAssetName(name, mediaNames))
 			target := filepath.Join(cfg.Destination, filepath.FromSlash(relative))
-			if err := copyFile(ctx, sourceFile, target); err != nil {
+			digest, size, err := copyFile(ctx, sourceFile, target)
+			if err != nil {
 				failures.add(result, fmt.Errorf("copy asset %q: %w", entry.Path, err))
+				continue
+			}
+			result.Copied++
+			if err := g.recordOutput(ctx, cfg, target, entry.Path, "asset", digest, size); err != nil {
+				failures.add(result, fmt.Errorf("record copied asset %q: %w", entry.Path, err))
 				continue
 			}
 			if err := pluginDelay(ctx, cfg.Plugins); err != nil {
 				return err
 			}
 			expected[filepath.Clean(target)] = struct{}{}
-			result.Copied++
 			continue
 		}
 		if !contains(defaultMedia(cfg.MediaExt), ext) {
@@ -332,6 +375,10 @@ func (g *Generator) walk(ctx context.Context, cfg config.TaskConfig, source stor
 		}
 		if cfg.Incremental {
 			if _, err := os.Stat(target); err == nil {
+				if err := g.trackIncremental(ctx, cfg, source, target); err != nil {
+					failures.add(result, fmt.Errorf("record incremental STRM %q: %w", entry.Path, err))
+					continue
+				}
 				expected[filepath.Clean(target)] = struct{}{}
 				result.Skipped++
 				continue
@@ -351,6 +398,9 @@ func (g *Generator) walk(ctx context.Context, cfg config.TaskConfig, source stor
 		}
 		expected[filepath.Clean(target)] = struct{}{}
 		result.Created++
+		if err := g.recordOutput(ctx, cfg, target, entry.Path, "strm", digestBytes([]byte(content+"\n")), int64(len(content)+1)); err != nil {
+			failures.add(result, fmt.Errorf("record STRM %q: %w", entry.Path, err))
+		}
 	}
 	return nil
 }
@@ -719,22 +769,25 @@ func writeAtomic(target string, data []byte) error {
 	return nil
 }
 
-func copyFile(ctx context.Context, source, target string) error {
+func copyFile(ctx context.Context, source, target string) (string, int64, error) {
 	input, err := os.Open(source)
 	if err != nil {
-		return fmt.Errorf("open source: %w", err)
+		return "", 0, fmt.Errorf("open source: %w", err)
 	}
 	defer func() { _ = input.Close() }()
+	digest := sha256.New()
+	var size int64
 	err = pathpolicy.AtomicFile(ctx, target, func(writer io.Writer) error {
-		if _, err := io.Copy(writer, contextReader{ctx: ctx, reader: input}); err != nil {
+		var err error
+		if size, err = io.Copy(io.MultiWriter(writer, digest), contextReader{ctx: ctx, reader: input}); err != nil {
 			return fmt.Errorf("copy source: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("copy to target %q: %w", target, err)
+		return "", 0, fmt.Errorf("copy to target %q: %w", target, err)
 	}
-	return nil
+	return hex.EncodeToString(digest.Sum(nil)), size, nil
 }
 
 type contextReader struct {
@@ -751,33 +804,4 @@ func (r contextReader) Read(p []byte) (int, error) {
 
 func atomicFile(target string, write func(io.Writer) error) error {
 	return pathpolicy.AtomicFile(context.Background(), target, write)
-}
-
-func removeStale(ctx context.Context, root string, expected map[string]struct{}, keep, copiedExtensions []string) (int, error) {
-	removed := 0
-	err := pathpolicy.WalkFiles(ctx, root, func(parent *os.File, current string, entry os.DirEntry) error {
-		if _, exists := expected[filepath.Clean(current)]; exists {
-			return nil
-		}
-		if ext := strings.ToLower(filepath.Ext(entry.Name())); ext != ".strm" && !contains(copiedExtensions, ext) {
-			return nil
-		}
-		for _, pattern := range keep {
-			if matched, _ := filepath.Match(pattern, entry.Name()); matched {
-				return nil
-			}
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := pathpolicy.RemoveFileAt(parent, entry.Name()); err != nil {
-			return err
-		}
-		removed++
-		return nil
-	})
-	if os.IsNotExist(err) {
-		return 0, nil
-	}
-	return removed, err
 }

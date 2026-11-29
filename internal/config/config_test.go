@@ -53,6 +53,9 @@ func TestValidate(t *testing.T) {
 			c.Storages[0] = StorageConfig{ID: "pan", Type: "123_open", ClientID: "id", ClientSecret: "secret", RootFileID: "not-a-number"}
 		}, match: "root_file_id"},
 		{name: "unknown storage", mutate: func(c *Config) { c.Tasks[0].StorageID = "missing" }, match: "unknown storage"},
+		{name: "negative sync delete cap", mutate: func(c *Config) { c.Tasks[0].SyncDeleteMaxCount = -1 }, match: "sync_delete_max_count"},
+		{name: "zero sync delete cap", mutate: func(c *Config) { c.Tasks[0].SyncDeleteMaxCount = 0 }},
+		{name: "positive sync delete cap", mutate: func(c *Config) { c.Tasks[0].SyncDeleteMaxCount = 50 }},
 		{name: "empty filename skip", mutate: func(c *Config) { c.Tasks[0].Plugins = []PluginConfig{{Type: "filename_skip"}} }, match: "pattern"},
 		{name: "invalid match mode", mutate: func(c *Config) {
 			c.Tasks[0].Plugins = []PluginConfig{{Type: "filename_skip", Pattern: "x", MatchMode: "glob"}}

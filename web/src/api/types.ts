@@ -23,6 +23,7 @@ export interface TaskConfig {
 	watch: boolean;
 	incremental: boolean;
 	sync_delete: boolean;
+	sync_delete_max_count?: number;
 	media_ext: string[];
 	copy_ext: string[];
 	min_size: number;
@@ -32,12 +33,35 @@ export interface TaskConfig {
 }
 
 export interface TaskResult {
+	managed_strm?: number;
+	managed_assets?: number;
+	delete_planned?: number;
+	delete_limit?: number;
+	delete_blocked?: boolean;
 	scanned?: number;
 	created?: number;
 	copied?: number;
 	removed?: number;
 	skipped?: number;
 	failed?: number;
+}
+
+export interface OutputEntry {
+	relative_path: string;
+	storage_id: string;
+	source_path: string;
+	kind: "strm" | "asset";
+	size: number;
+	sha256: string;
+	updated_at: string;
+}
+
+export interface OutputManifest {
+	task_id: string;
+	destination: string;
+	updated_at: string;
+	exists: boolean;
+	entries: Record<string, OutputEntry>;
 }
 
 export interface TaskStatus {
@@ -87,6 +111,9 @@ export interface LocalDirectoryListing {
 }
 
 export interface HistoryEvent {
+	delete_planned?: number;
+	delete_limit?: number;
+	delete_blocked?: boolean;
 	id: number;
 	timestamp: string;
 	task_id: string;

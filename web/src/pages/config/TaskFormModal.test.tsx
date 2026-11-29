@@ -163,10 +163,24 @@ test("合法表单保存为 TaskConfig", async () => {
 				id: "movies",
 				media_ext: [".mkv", ".mp4"],
 				plugins: [],
+				sync_delete_max_count: 0,
 			}),
 			0,
 		),
 	);
+});
+
+test("自动同步删除上限回填、中文说明与保存", async () => {
+	const user = userEvent.setup();
+	const onSave = renderModal({ index: 0, tasks: [{ ...task, sync_delete_max_count: 12 }] });
+	await user.click(screen.getByText("高级设置（一般无需修改）"));
+	const cap = screen.getByLabelText("自动同步删除上限");
+	expect(cap).toHaveValue("12");
+	expect(cap).toHaveAttribute("aria-valuemin", "0");
+	expect(screen.getByText(/0 为不限制；建议设阈值，防止远端偶发空目录误删/)).toBeInTheDocument();
+	fireEvent.change(cap, { target: { value: "25" } });
+	await user.click(screen.getByRole("button", { name: /加入待应用修改/ }));
+	await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ sync_delete_max_count: 25 }), 0));
 });
 
 test("浏览源目录：从存储中选择后写回表单", async () => {

@@ -517,7 +517,7 @@ func TestPublicWebhookBatchValidationAndCORS(t *testing.T) {
 func TestPublicWebhookOverridesAssetRetentionWithoutEnablingDelete(t *testing.T) {
 	t.Run("false clears task retention for an explicitly deleting task", func(t *testing.T) {
 		source, destination := t.TempDir(), t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(destination, "stale.nfo"), []byte("metadata"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(source, "stale.nfo"), []byte("metadata"), 0o644))
 		application, err := New(config.Config{
 			PublicURL: "https://media.example", WebhookToken: "asset-false-value",
 			Storages: []config.StorageConfig{{ID: "media", Type: "local", Root: source}},
@@ -528,6 +528,13 @@ func TestPublicWebhookOverridesAssetRetentionWithoutEnablingDelete(t *testing.T)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		require.NoError(t, application.Start(ctx))
+		// Only assets actually copied by the task are eligible for deletion.
+		require.NoError(t, application.manager.Enqueue("movie", ""))
+		require.Eventually(t, func() bool {
+			status := application.manager.Statuses()[0]
+			return !status.Running && status.Result.Copied == 1
+		}, time.Second, time.Millisecond)
+		require.NoError(t, os.Remove(filepath.Join(source, "stale.nfo")))
 		payload := `{"event":"a_task","task":{"name":"Movie","incremental":false,"keep_local_asset":false}}`
 		response := httptest.NewRecorder()
 		application.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/webhook/asset-false-value", strings.NewReader(payload)))
@@ -607,13 +614,13 @@ func TestTaskToolboxAPI(t *testing.T) {
 	response = call(http.MethodGet, "/api/tasks/movie/generated", "")
 	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-	assert.JSONEq(t, `{"scanned":2,"planned":1,"removed":0,"kept":1}`, response.Body.String())
+	assert.JSONEq(t, `{"scanned":2,"planned":1,"removed":0,"kept":1,"managed_strm":1,"managed_assets":0}`, response.Body.String())
 	assert.FileExists(t, filepath.Join(destination, "movie.strm"))
 	assert.FileExists(t, filepath.Join(destination, "manual.strm"))
 	assert.FileExists(t, filepath.Join(destination, "poster.jpg"))
 	response = call(http.MethodDelete, "/api/tasks/movie/generated", "")
 	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.JSONEq(t, `{"scanned":2,"planned":1,"removed":1,"kept":1}`, response.Body.String())
+	assert.JSONEq(t, `{"scanned":2,"planned":1,"removed":1,"kept":1,"managed_strm":1,"managed_assets":0}`, response.Body.String())
 	assert.NoFileExists(t, filepath.Join(destination, "movie.strm"))
 	assert.FileExists(t, filepath.Join(destination, "manual.strm"))
 	assert.FileExists(t, filepath.Join(destination, "poster.jpg"))

@@ -59,6 +59,7 @@ const eventLabel = (type: string) =>
 		completed: "已完成",
 		failed: "失败",
 		stopped: "已停止",
+		sync_delete_blocked: "删除保护",
 	})[type] ?? type;
 
 const historyColumns: ColumnsType<HistoryEvent> = [
@@ -77,7 +78,7 @@ const historyColumns: ColumnsType<HistoryEvent> = [
 		render: (type: string) => (
 			<Tag
 				color={
-					type === "failed" ? "red" : type === "completed" ? "green" : undefined
+					type === "sync_delete_blocked" ? "orange" : type === "failed" ? "red" : type === "completed" ? "green" : undefined
 				}
 			>
 				{eventLabel(type)}

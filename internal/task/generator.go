@@ -764,19 +764,6 @@ func contains(values []string, value string) bool {
 	return false
 }
 
-func writeAtomic(target string, data []byte) error {
-	err := atomicFile(target, func(writer io.Writer) error {
-		if _, err := writer.Write(data); err != nil {
-			return fmt.Errorf("write data: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("write target %q: %w", target, err)
-	}
-	return nil
-}
-
 func copyFile(ctx context.Context, source, target string) (string, int64, error) {
 	input, err := os.Open(source)
 	if err != nil {
@@ -808,8 +795,4 @@ func (r contextReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return r.reader.Read(p)
-}
-
-func atomicFile(target string, write func(io.Writer) error) error {
-	return pathpolicy.AtomicFile(context.Background(), target, write)
 }

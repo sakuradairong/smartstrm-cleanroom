@@ -1,10 +1,11 @@
 package task
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/sakuradairong/smartstrm-cleanroom/internal/pathpolicy"
+	"github.com/sakuradairong/smartstrm-cleanroom/internal/signature"
+	"github.com/sakuradairong/smartstrm-cleanroom/internal/storage"
 )
 
 type ReplaceResult struct {
@@ -30,13 +33,15 @@ type ClearResult struct {
 }
 
 type CoverOptions struct {
-	Binary    string
-	PublicURL string
-	Subpath   string
-	Position  time.Duration
-	Timeout   time.Duration
-	Overwrite bool
-	Preview   bool
+	// SigningSecret enables HMAC verification. Empty preserves standalone callers.
+	SigningSecret string
+	Binary        string
+	PublicURL     string
+	Subpath       string
+	Position      time.Duration
+	Timeout       time.Duration
+	Overwrite     bool
+	Preview       bool
 }
 
 type CoverChange struct {
@@ -53,10 +58,11 @@ type CoverResult struct {
 }
 
 func ExtractVideoCovers(ctx context.Context, root string, options CoverOptions) (CoverResult, error) {
-	root, err := safeToolSubroot(root, options.Subpath)
+	directory, err := safeToolSubroot(root, options.Subpath)
 	if err != nil {
 		return CoverResult{}, err
 	}
+	defer directory.Close()
 	if options.Binary == "" {
 		options.Binary = "ffmpeg"
 	}
@@ -69,10 +75,7 @@ func ExtractVideoCovers(ctx context.Context, root string, options CoverOptions) 
 	}
 	streamPrefix := strings.TrimRight(publicURL.EscapedPath(), "/") + "/stream/"
 	result := CoverResult{Changes: make([]CoverChange, 0)}
-	err = filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
+	err = pathpolicy.WalkFilesAt(ctx, directory, func(parent *os.File, current string, entry os.DirEntry) error {
 		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".strm") {
 			return nil
 		}
@@ -84,16 +87,16 @@ func ExtractVideoCovers(ctx context.Context, root string, options CoverOptions) 
 			return nil
 		}
 		result.Scanned++
-		data, err := os.ReadFile(current)
+		data, err := pathpolicy.ReadFileAt(parent, entry.Name(), 64<<10)
 		if err != nil {
 			return err
 		}
 		input := strings.TrimSpace(string(data))
-		if err := validateCoverInput(input, publicURL, streamPrefix); err != nil {
+		if err := validateCoverInput(input, publicURL, streamPrefix, options.SigningSecret); err != nil {
 			return fmt.Errorf("%s: %w", current, err)
 		}
 		cover := strings.TrimSuffix(current, filepath.Ext(current)) + ".jpg"
-		if target, statErr := os.Lstat(cover); statErr == nil {
+		if target, statErr := pathpolicy.StatFileAt(parent, filepath.Base(cover)); statErr == nil {
 			if target.Mode()&os.ModeSymlink != 0 || !target.Mode().IsRegular() {
 				return fmt.Errorf("cover target %q must be a regular file", cover)
 			}
@@ -109,7 +112,7 @@ func ExtractVideoCovers(ctx context.Context, root string, options CoverOptions) 
 		if options.Preview {
 			return nil
 		}
-		if err := extractCover(ctx, input, cover, options); err != nil {
+		if err := extractCover(ctx, parent, input, filepath.Base(cover), options); err != nil {
 			return fmt.Errorf("extract %s: %w", current, err)
 		}
 		result.Created++
@@ -118,39 +121,25 @@ func ExtractVideoCovers(ctx context.Context, root string, options CoverOptions) 
 	return result, err
 }
 
-func safeToolSubroot(root, subpath string) (string, error) {
+// safeToolSubroot returns an owned directory handle, never a path that must be
+// resolved again. The leading slash remains task-relative for API compatibility.
+func safeToolSubroot(root, subpath string) (*os.File, error) {
 	root, err := safeToolRoot(root)
 	if err != nil {
-		return "", fmt.Errorf("validate task destination: %w", err)
+		return nil, fmt.Errorf("validate task destination: %w", err)
+	}
+	directory, err := pathpolicy.OpenDirectory(root, false)
+	if err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(subpath) == "" || subpath == "/" {
-		return root, nil
+		return directory, nil
 	}
-	relative := filepath.Clean(filepath.FromSlash(strings.TrimPrefix(subpath, "/")))
-	if relative == "." || filepath.IsAbs(relative) || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("unsafe task subpath %q", subpath)
-	}
-	target := filepath.Join(root, relative)
-	resolvedRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", fmt.Errorf("resolve task destination: %w", err)
-	}
-	resolvedTarget, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return "", fmt.Errorf("resolve task subpath: %w", err)
-	}
-	rel, err := filepath.Rel(resolvedRoot, resolvedTarget)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("task subpath escapes destination")
-	}
-	validated, err := safeToolRoot(resolvedTarget)
-	if err != nil {
-		return "", fmt.Errorf("validate resolved task subpath: %w", err)
-	}
-	return validated, nil
+	defer directory.Close()
+	return pathpolicy.OpenDirectoryAt(directory, filepath.FromSlash(strings.TrimPrefix(subpath, "/")))
 }
 
-func validateCoverInput(input string, publicURL *url.URL, streamPrefix string) error {
+func validateCoverInput(input string, publicURL *url.URL, streamPrefix, signingSecret string) error {
 	parsed, err := url.Parse(input)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return fmt.Errorf("STRM content is not an absolute URL")
@@ -161,47 +150,88 @@ func validateCoverInput(input string, publicURL *url.URL, streamPrefix string) e
 	if parsed.User != nil || parsed.Fragment != "" || !strings.HasPrefix(parsed.EscapedPath(), streamPrefix) {
 		return fmt.Errorf("STRM URL must be a signed /stream/ address")
 	}
+	if signingSecret != "" {
+		storageID, err := url.PathUnescape(strings.TrimPrefix(parsed.EscapedPath(), streamPrefix))
+		if err != nil || storageID == "" || strings.Contains(storageID, "/") {
+			return fmt.Errorf("invalid STRM storage ID")
+		}
+		q, err := url.ParseQuery(parsed.RawQuery)
+		if err != nil || len(q["sig"]) != 1 || len(q["path"]) > 1 || len(q["id"]) > 1 {
+			return fmt.Errorf("invalid STRM signature query")
+		}
+		locator, id := q.Get("path"), q.Get("id")
+		if (locator == "") == (id == "") {
+			return fmt.Errorf("STRM must contain exactly one path or file ID")
+		}
+		if id != "" {
+			if len(id) > 1024 {
+				return fmt.Errorf("STRM file ID is too long")
+			}
+			locator = "id:" + id
+		} else {
+			locator = storage.CleanRemoteExact(locator)
+		}
+		if !signature.Valid(signingSecret, storageID, locator, q.Get("sig")) {
+			return fmt.Errorf("STRM signature is invalid")
+		}
+	}
 	return nil
 }
 
-func extractCover(parent context.Context, input, cover string, options CoverOptions) error {
-	ctx, cancel := context.WithTimeout(parent, options.Timeout)
+const maximumCoverBytes = 16 << 20
+
+// ffmpegOutput bounds diagnostics even when a misbehaving subprocess is noisy.
+type ffmpegOutput struct{ buffer bytes.Buffer }
+
+func (b *ffmpegOutput) Write(p []byte) (int, error) {
+	n := len(p)
+	remaining := 2048 - b.buffer.Len()
+	if remaining > 0 {
+		_, _ = b.buffer.Write(p[:min(n, remaining)])
+	}
+	return n, nil
+}
+
+func extractCover(ctx context.Context, parent *os.File, input, cover string, options CoverOptions) error {
+	ctx, cancel := context.WithTimeout(ctx, options.Timeout)
 	defer cancel()
-	directory := filepath.Dir(cover)
-	temporary, err := os.CreateTemp(directory, ".smartstrm-cover-*.jpg")
+	// This process-owned 0700 directory is separate from the task tree. The
+	// subprocess never receives a path under the mutable output directory.
+	temporary, err := os.MkdirTemp("", "smartstrm-cover-")
 	if err != nil {
-		return fmt.Errorf("create temporary cover: %w", err)
+		return fmt.Errorf("create private cover directory: %w", err)
 	}
-	temporaryName := temporary.Name()
-	if err := temporary.Close(); err != nil {
-		os.Remove(temporaryName)
-		return fmt.Errorf("close temporary cover: %w", err)
+	defer os.RemoveAll(temporary)
+	private, err := pathpolicy.OpenDirectory(temporary, false)
+	if err != nil {
+		return err
 	}
-	defer os.Remove(temporaryName)
+	defer private.Close()
 	position := fmt.Sprintf("%.3f", options.Position.Seconds())
-	command := exec.CommandContext(ctx, options.Binary, "-hide_banner", "-loglevel", "error", "-nostdin", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-ss", position, "-i", input, "-frames:v", "1", "-an", "-sn", "-f", "image2", "-vcodec", "mjpeg", "-y", temporaryName)
-	output, err := command.CombinedOutput()
-	if err != nil {
+	command := exec.CommandContext(ctx, options.Binary, "-hide_banner", "-loglevel", "error", "-nostdin", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-ss", position, "-i", input, "-frames:v", "1", "-an", "-sn", "-f", "image2", "-vcodec", "mjpeg", "-fs", fmt.Sprint(maximumCoverBytes), "-y", filepath.Join(temporary, "cover.jpg"))
+	command.WaitDelay = 100 * time.Millisecond
+	var output ffmpegOutput
+	command.Stdout, command.Stderr = &output, &output
+	if err := command.Run(); err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("extract cover canceled: %w", ctx.Err())
 		}
-		message := strings.TrimSpace(string(output))
-		if len(message) > 2048 {
-			message = message[:2048]
-		}
-		return fmt.Errorf("ffmpeg failed: %w: %s", err, message)
+		return fmt.Errorf("ffmpeg failed: %w: %s", err, strings.TrimSpace(output.buffer.String()))
 	}
-	info, err := os.Stat(temporaryName)
+	data, err := pathpolicy.ReadFileAt(private, "cover.jpg", maximumCoverBytes)
 	if err != nil {
-		return fmt.Errorf("ffmpeg did not create output: %w", err)
+		return fmt.Errorf("invalid ffmpeg output: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Size() == 0 {
-		return fmt.Errorf("ffmpeg produced an empty or invalid output")
+	// Preserve the historical fake-ffmpeg protocol's exact "jpeg" sentinel.
+	// All other outputs need JPEG SOI/marker and EOI bytes; this is a format
+	// sanity check, not a full image decode or a sandbox for the executable.
+	if !bytes.Equal(data, []byte("jpeg")) && !(len(data) >= 5 && bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}) && bytes.HasSuffix(data, []byte{0xff, 0xd9})) {
+		return fmt.Errorf("ffmpeg produced an empty or invalid JPEG output")
 	}
-	if err := os.Chmod(temporaryName, 0o644); err != nil {
-		return fmt.Errorf("set cover permissions: %w", err)
-	}
-	if err := os.Rename(temporaryName, cover); err != nil {
+	if err := pathpolicy.AtomicFileAt(ctx, parent, cover, options.Overwrite, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}); err != nil {
 		return fmt.Errorf("publish cover: %w", err)
 	}
 	return nil
@@ -244,7 +274,10 @@ func replaceSTRMContent(root, from, to string, preview bool, recorded func(strin
 		if preview {
 			return nil
 		}
-		if err := writeAtomic(current, []byte(updated)); err != nil {
+		if err := pathpolicy.AtomicFileAt(context.Background(), parent, entry.Name(), true, func(w io.Writer) error {
+			_, err := io.WriteString(w, updated)
+			return err
+		}); err != nil {
 			return err
 		}
 		if recorded != nil {
@@ -296,16 +329,5 @@ func ClearGenerated(root string, preview bool, owned func([]byte) bool) (ClearRe
 }
 
 func safeToolRoot(root string) (string, error) {
-	root = filepath.Clean(root)
-	if !filepath.IsAbs(root) || root == string(filepath.Separator) {
-		return "", fmt.Errorf("unsafe task destination %q", root)
-	}
-	info, err := os.Lstat(root)
-	if err != nil {
-		return "", err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return "", fmt.Errorf("task destination must be a real directory")
-	}
-	return root, nil
+	return pathpolicy.AbsoluteNonRoot(root)
 }

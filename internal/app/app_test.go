@@ -1239,7 +1239,7 @@ func TestWebSaveRejectsUnknownAmbiguousAndInvalidRequests(t *testing.T) {
 
 func TestExtractTaskCoversAPI(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, "movie.strm"), []byte("http://media.example/stream/local?sig=x"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "movie.strm"), []byte("http://media.example/stream/local?path=%2Fmovie.mkv&sig="+signature.Create("cover-secret", "local", "/movie.mkv")), 0o644))
 	binary := filepath.Join(t.TempDir(), "fake-ffmpeg")
 	require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\nfor last; do :; done\nprintf jpeg > \"$last\"\n"), 0o755))
 	application, err := New(config.Config{PublicURL: "http://media.example", WebhookToken: "cover-secret", MediaTools: config.MediaToolsConfig{FFmpeg: binary, TimeoutSeconds: 2}, Storages: []config.StorageConfig{{ID: "local", Type: "local", Root: t.TempDir()}}, Tasks: []config.TaskConfig{{ID: "covers", StorageID: "local", Source: "/", Destination: root}}})
@@ -1255,6 +1255,17 @@ func TestExtractTaskCoversAPI(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	_, err = os.Stat(filepath.Join(root, "movie.jpg"))
 	require.NoError(t, err)
+
+	// The HTTP route cannot opt out of the manager's configured signing key.
+	require.NoError(t, os.WriteFile(filepath.Join(root, "movie.strm"), []byte("http://media.example/stream/local?path=%2Fother.mkv&sig=x"), 0644))
+	request = httptest.NewRequest(http.MethodPost, "/api/tasks/covers/covers", bytes.NewBufferString(`{"overwrite":true}`))
+	response = httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, request)
+	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), "signature is invalid")
+	cover, err := os.ReadFile(filepath.Join(root, "movie.jpg"))
+	require.NoError(t, err)
+	require.Equal(t, "jpeg", string(cover))
 }
 
 func TestHistoryAPIAndSSE(t *testing.T) {

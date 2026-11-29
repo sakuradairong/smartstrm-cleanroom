@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,16 +111,34 @@ func WalkFiles(ctx context.Context, root string, visit func(*os.File, string, os
 		return err
 	}
 	defer dir.Close()
+	return WalkFilesAt(ctx, dir, visit)
+}
+
+// WalkFilesAt retains the supplied root and uses only descriptor-relative
+// lookups. Names passed to visit are diagnostic paths, not lookup authority.
+func WalkFilesAt(ctx context.Context, root *os.File, visit func(*os.File, string, os.DirEntry) error) error {
+	dir, err := OpenDirectoryAt(root, ".")
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
 	var walk func(*os.File, string) error
 	walk = func(parent *os.File, current string) error {
-		entries, e := parent.ReadDir(-1)
+		// os.File.ReadDir may fall back to a path-based lstat on filesystems
+		// with DT_UNKNOWN. Enumerate names, then stat through the pinned fd.
+		names, e := parent.Readdirnames(-1)
 		if e != nil {
 			return e
 		}
-		for _, entry := range entries {
+		for _, base := range names {
 			if e = ctx.Err(); e != nil {
 				return e
 			}
+			info, e := StatFileAt(parent, base)
+			if e != nil {
+				return e
+			}
+			entry := fs.FileInfoToDirEntry(info)
 			if entry.IsDir() && strings.HasPrefix(entry.Name(), captureDirectoryPrefix) {
 				continue
 			}
@@ -144,7 +163,7 @@ func WalkFiles(ctx context.Context, root string, visit func(*os.File, string, os
 		}
 		return nil
 	}
-	return walk(dir, filepath.Clean(root))
+	return walk(dir, root.Name())
 }
 
 func ReadFileAt(parent *os.File, name string, maximum int64) ([]byte, error) {

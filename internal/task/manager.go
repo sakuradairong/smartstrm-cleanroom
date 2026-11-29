@@ -384,6 +384,10 @@ func (m *Manager) ExtractCovers(ctx context.Context, taskID string, options Cove
 		return CoverResult{}, fmt.Errorf("task %q is running", taskID)
 	}
 	defer rt.operation.Unlock()
+	// API callers use the same key as generation and stream playback.
+	if m.generator != nil {
+		options.SigningSecret = m.generator.token
+	}
 	return ExtractVideoCovers(ctx, cfg.Destination, options)
 }
 

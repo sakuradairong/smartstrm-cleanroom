@@ -2,7 +2,7 @@
 
 本矩阵基于公开文档（`smartstrm.github.io`）和当前仓库实现维护。`✅` 表示已有自动化或运行证据，`🟡` 表示部分实现，`⬜` 表示尚未实现。功能只有在真实协议或可复现实验服务验证后才能标记为 `✅`。
 
-运行边界：生成、附属文件复制、同步清理、内容替换及本地 Rename/Move 的安全文件操作目前只支持 Linux；其他系统返回不支持错误。任务输出必须独占且不与任何 Local 根重叠。目录句柄竞态测试覆盖生成写入、清理和改名；ffmpeg 封面工具尚未完成同等目录句柄重构，现有静态符号链接测试不证明对抗并发父目录替换的能力。
+运行边界：生成、附属文件复制、同步清理、内容替换、ffmpeg 封面及本地 Rename/Move 的安全文件操作目前只支持 Linux；其他系统返回不支持错误。任务输出必须独占且不与任何 Local 根重叠。封面遍历、子路径打开、STRM 读取与工具写回均使用固定目录句柄；ffmpeg 输出至独占 0700 临时目录，校验后由 Go 发布。Linux 同步屏障与并发目录/符号链接交换测试覆盖根/子目录替换、读取及发布竞态，并以 inotify 检查外部目录无打开/读取/修改事件；验证范围见文末记录。
 
 ## 存储与文件管理
 
@@ -71,7 +71,7 @@
 | Infuse ISO、自定义 STRM 文件名 | ✅ | 模板生成、目标预检冲突、增量保留、源改名/删除后的同步清理回归测试 |
 | 任务请求延时 | ✅ | 列目录和复制后的有界、可取消延时测试 |
 | 飞牛影视刷新 | 🟡 | `internal/fnos`、任务后钩子、Basic Auth 测试/手动刷新 API、配置热更新与中文 UI 已接通；隔离 HTTPS/TLS 协议 mock、单次 token 续签、库匹配/根目录扫描、脱敏、失败隔离、竞态和前端单测通过，嵌入资源已重建；仍待真实 fnOS 实例实测。缺失影片清理尚缺公开请求契约，`remove_missing` 当前只记录未执行告警，不执行清理；详见 [实现与验证记录](FNOS_REFRESH.md) |
-| 提取视频封面 | ✅ | 同源签名 STRM 校验、固定 ffmpeg 参数/协议白名单、超时取消、原子 JPG、符号链接防护、预览/API/UI 与假 ffmpeg 协议测试 |
+| 提取视频封面 | ✅ | 同源检查；Manager/API 使用生成器密钥校验 path/file-ID HMAC，直接调用可选 SigningSecret 保持兼容；逐段 no-follow dirfd 定位/遍历/读取，私有 0700 暂存、16 MiB 非空常规文件与 JPEG 标记检查（保留既有假 ffmpeg 的精确 `jpeg` 哨兵）；固定 parent 下 fchmod/fsync/renameat2 发布，no-replace 防并发覆盖，覆盖时捕获并验证旧条目；预览/API、延迟假 ffmpeg、父目录替换/inotify 与并发目标竞态测试，详见文末 |
 | TMDB 识别与模板 | 🟡 | API/代理、TTL 缓存、搜索、详情、剧集标题、`{title_original}`（movie `original_title`/TV `original_name`，空值回退显示标题）、模板变量提示与同源受限海报代理已实现；隔离协议服务 + 真实 Chrome 完成 movie/TV 搜索 prompt、年份、海报卡片、选择、模板、preview confirm、apply、目录刷新，以及 TV 集标题和空原始标题回退，网络均 200、console/page errors 为空，截图见 `artifacts/ui/tmdb-{movie,tv,fallback}-{results,applied}.png`；缺失 Key 时存储页主动提示且在 prompt 前中止，启动仅注入布尔状态不暴露 Key；真实 TMDB Key/实网限流和地区返回验证仍待完成 |
 | 本地/WebDAV 安全流代理 | ✅ | Range、Basic Auth 不泄露和协议测试；WebDAV 元数据总超时与无整段总超时的媒体流分离，回归覆盖长流、截断中止和客户端取消 |
 | OpenList 302 | ✅ | raw URL 校验与重定向测试 |
@@ -97,3 +97,40 @@
 ## 2026-11-29 输出清单与删除上限验证记录
 
 设计、API 口径、迁移边界、改动文件与验证命令见 [输出清单与自动同步删除上限](OUTPUT_MANIFEST.md)。本批前端 22 个测试文件、131 项测试通过，TypeScript 检查与生产构建通过；后端完整 `go test -race ./...` 在包含嵌入静态资源的同源码快照通过，工作区 `go test -race ./cmd/... ./internal/...` 也覆盖全部 Go 包并通过。工作区直接枚举 `./...` 会被现存不可读 `runtime/config` 阻止，因此未修改运行数据权限，使用不含运行数据的 `/tmp` 快照完成精确命令验证。所有成功验证退出码均为 0；本批没有真机、真实云盘账号、浏览器或容器运行验证。
+
+## 2026-11-30 封面与 STRM 写回 dirfd 加固验证记录
+
+- `internal/pathpolicy/directory_linux.go` 新增逐段 `OpenDirectoryAt` 和 no-follow `StatFileAt`；`files_linux.go` 的 `WalkFilesAt` 只枚举名称并通过 fd 获取元数据，避免 `DirEntry.Info` / `DT_UNKNOWN` 触发路径级 lstat。`files_other.go` 为所有新增入口明确返回 Linux 不支持错误。
+- `internal/pathpolicy/publish_linux.go` 新增 `AtomicFileAt`：在原 parent 下创建排他临时文件、fchmod(0644)、fsync，再用 `RENAME_NOREPLACE` 发布并同步目录。允许覆盖时复用私有捕获协议检查被替换的实际条目，拒绝符号链接、FIFO、目录；这会有短暂的目标缺失窗口，但不会发布部分内容。竞争者占据目标名时不覆盖竞争者；无法恢复的旧文件保留在捕获目录中并返回错误。
+- `internal/task/tools.go` 的封面工具与 STRM 替换复用扫描时的 parent；`generator.go` 移除不再使用的路径写回包装。审计的其余任务生成/复制使用已有 `AtomicFile` 在写入前固定父目录；清理使用捕获协议。ffmpeg 产物上限 16 MiB，检查 SOI/marker/EOI，不宣称完整 JPEG 解码；精确 `jpeg` 哨兵仅为既有测试/替代 ffmpeg 协议兼容。可执行程序及私有暂存命名空间仍属可信进程边界，本批不是任意同 UID 恶意进程或媒体解码器沙箱证明。
+- `internal/task/manager.go` 接入生成器签名密钥；`CoverOptions.SigningSecret` 为空时直接调用维持旧同源检查，非空时执行 HMAC。HTTP 请求形状与生成签名格式不变；API 测试夹具改用真实签名，并验证伪造签名拒绝且既有封面保持原样。
+
+新增测试：
+
+| 文件 | 覆盖 |
+| --- | --- |
+| `internal/pathpolicy/publish_linux_test.go` | 写入期间固定父目录、晚到普通文件/链接/FIFO/目录、16 并发发布仅一个胜者、取消/失败清理、500 次逐段子路径打开对抗中间目录交换 |
+| `internal/task/tools_linux_test.go` | 根与 Subpath 在读取前/延迟 ffmpeg 中被替换后仍完成两个封面；外部树 inotify 无访问或修改；晚到目标的 inode 与内容保持；32 个 STRM 在目录替换后继续写回原目录；空/非法/超大/链接/FIFO/目录/缺失产物拒绝及临时目录清理；80 次完整封面操作对抗持续中间目录交换及子路径逃逸拒绝 |
+| `internal/task/covers_signature_test.go` | 空密钥兼容、path/file-ID HMAC、伪造/错误密钥/重复 query/双重解码/错误来源拒绝、Manager 强制生成器密钥、诊断输出上限 |
+| `internal/task/tools_test.go`、`internal/app/app_test.go` | 既有假 ffmpeg `jpeg` 内容与子路径契约保留；API 有效签名预览/执行与无效签名拒绝 |
+
+实际验证（全部最终命令退出码 0）：
+
+```text
+GOCACHE=/tmp/smartstrm-go-cache go test -race -count=1 ./cmd/... ./internal/...
+cmd/smartstrm: [no test files]；15 个 internal 包全部 ok
+internal/app 5.625s；internal/pathpolicy 1.093s；internal/task 2.050s
+
+GOCACHE=/tmp/smartstrm-go-cache go vet ./cmd/... ./internal/...
+无输出，退出码 0
+
+GOCACHE=/tmp/smartstrm-go-cache go test -race -count=20 ./internal/pathpolicy ./internal/task \
+  -run 'Test(AtomicFileAt|OpenDirectoryAtConcurrent|ExtractVideoCovers(DirectorySwap|RejectsConcurrentTarget|ConcurrentSubpathSwap)|ReplaceSTRMContentDirectorySwap)'
+internal/pathpolicy 1.991s；internal/task 14.320s；均 ok
+
+GOOS=darwin GOARCH=amd64 GOCACHE=/tmp/smartstrm-go-cache go test -c \
+  -o /tmp/smartstrm-pathpolicy-darwin.test ./internal/pathpolicy
+交叉编译成功（仅编译，未在 macOS 执行）
+```
+
+首轮局部测试曾遇到既有 `TestRemoteEmptyListingCapAPIHistoryAndRestart` 在任务完成状态与操作锁释放之间返回 409；最终完整 race 测试该项通过，未改动该任务状态逻辑。本批不涉及 web/嵌入资源，未修改 runtime 权限或运行数据，未新增真实 ffmpeg、浏览器或容器验证。

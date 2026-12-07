@@ -15,7 +15,7 @@ COPY internal ./internal
 COPY --from=web /build/internal/app/ui/dist internal/app/ui/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /smartstrm ./cmd/smartstrm
 
-FROM alpine:3.21
+FROM alpine:3.25
 # Alpine's default CDN is slow from mainland China, where this image is built and
 # run. Override APK_MIRROR to build against the upstream CDN or another mirror:
 #   docker compose build --build-arg APK_MIRROR=dl-cdn.alpinelinux.org
